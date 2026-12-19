@@ -37,6 +37,7 @@ pub mod files;
 pub mod art;
 pub mod pad;
 pub mod source;
+pub mod volume;
 pub mod vise_bridge;
 mod hidpad;
 
@@ -309,6 +310,7 @@ fn start_up() -> u32 { unsafe {
     BUILD_OK.store(true, Ordering::SeqCst);
     let Some(r) = wait_ready(base) else { log("start-up stopped (unload requested or radio object gone)"); RUNNING.store(false, Ordering::SeqCst); return 1; };
     crate::source::init();
+    crate::volume::init();
     let mut s = String::new();
     let _ = write!(s, "radio object {:#x}: stations {} wheel {} current {:#x} radio_on {}", r, game::station_count(r),
                    game::wheel_count(r), game::current_station(r), game::radio_on(r));

@@ -33,6 +33,10 @@ pub fn radio_object(image: usize) -> usize {
 pub fn station_count(r: usize) -> u32 { unsafe { rd(r + O_COUNT) } }
 pub fn wheel_count(r: usize) -> u32 { unsafe { rd(r + O_WHEEL) } }
 pub fn current_station(r: usize) -> usize { unsafe { rq(r + O_CUR) } }
+/// True while the player is in a vehicle (driver or passenger).
+pub fn in_vehicle(r: usize) -> bool {
+    r != 0 && unsafe { rq(r + O_PLAYER_VEH) != 0 }
+}
 pub fn radio_on(r: usize) -> bool { unsafe { rb(r + O_ON) == 1 } }
 /// The player's vehicle radio emitter, driver or passenger (0 = not in a vehicle): 0x643e10, the lookup the game's own
 /// current-station code uses (0x643d90 -> 0x643db0), with the "player drives" bit given. The game passes R+0xFFF

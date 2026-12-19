@@ -17,7 +17,7 @@
 //! skipped. Tried in-game on a real pad over Bluetooth and USB; `live_dualsense` works for it too. Sony's USB wireless
 //! adaptor (0ba0) is left out: it is listed and sends reports with no pad paired, and would hide a pad in use.
 use crate::log;
-use crate::pad::{B, DPAD_LEFT, X};
+use crate::pad::{Sample, B, DPAD_LEFT, X};
 use std::mem::ManuallyDrop;
 use windows_sys::Win32::Devices::HumanInterfaceDevice::{HidD_FreePreparsedData, HidD_GetPreparsedData, HidP_GetCaps, HIDP_CAPS};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, GENERIC_READ, HANDLE,
@@ -54,9 +54,10 @@ fn classify(path: &str) -> Option<(Model, bool)> {
     Some((model, bluetooth))
 }
 
-/// D-pad left, Circle and Square of one input report, in XInput's layout; None for a report of another kind, or one
-/// without pad data (read as buttons, it would look like everything was let go, and a held press would count twice).
-fn buttons(model: Model, bluetooth: bool, report: &[u8]) -> Option<u16> {
+/// D-pad left, Circle and Square (in XInput's layout) plus the two analog triggers of one input report;
+/// None for a report of another kind, or one without pad data (read as buttons, it would look like everything
+/// was let go, and a held press would count twice).
+fn sample(model: Model, bluetooth: bool, report: &[u8]) -> Option<Sample> {
     let at = match (model, *report.first()?, bluetooth) {
         (Model::DualSense, 0x01, false) => 8,
         (Model::DualSense, 0x31, true) => 9,
@@ -66,11 +67,22 @@ fn buttons(model: Model, bluetooth: bool, report: &[u8]) -> Option<u16> {
         _ => return None,
     };
     let b = *report.get(at)?;
-    let mut x = 0u16;
-    if matches!(b & 0x0f, 5..=7) { x |= DPAD_LEFT; } // left, with either diagonal (as XInput sets it)
-    if b & 0x40 != 0 { x |= B; }                     // Circle
-    if b & 0x10 != 0 { x |= X; }                     // Square
-    Some(x)
+    let mut buttons = 0u16;
+    if matches!(b & 0x0f, 5..=7) { buttons |= DPAD_LEFT; } // left, with either diagonal (as XInput sets it)
+    if b & 0x40 != 0 { buttons |= B; }                     // Circle
+    if b & 0x10 != 0 { buttons |= X; }                     // Square
+    // triggers (Linux hid-playstation layouts): DualSense puts them just before the buttons byte,
+    // DualShock 4 just after; values are 0..255 like XInput's bLeftTrigger / bRightTrigger
+    let (lt, rt) = match model {
+        Model::DualSense => (*report.get(at.checked_sub(3)?)?, *report.get(at.checked_sub(2)?)?),
+        Model::DualShock4 => (*report.get(at + 3)?, *report.get(at + 4)?),
+    };
+    Some(Sample { buttons, lt, rt })
+}
+
+#[cfg(test)]
+fn buttons(model: Model, bluetooth: bool, report: &[u8]) -> Option<u16> {
+    sample(model, bluetooth, report).map(|s| s.buttons)
 }
 
 pub struct Hid {
@@ -129,9 +141,9 @@ impl Hid {
 
     pub fn name(&self) -> &'static str { self.model.name() }
 
-    /// Reads what has arrived since the last call. `Ok(Some(buttons))`: the latest reading; `Ok(None)`: nothing new;
+    /// Reads what has arrived since the last call. `Ok(Some(sample))`: the latest reading; `Ok(None)`: nothing new;
     /// `Err`: the pad is gone (drop it).
-    pub fn poll(&mut self) -> Result<Option<u16>, ()> {
+    pub fn poll(&mut self) -> Result<Option<Sample>, ()> {
         let mut latest = None;
         for _ in 0..64 { // a pad reports every few ms: a poll takes what is queued, not more than this
             unsafe {
@@ -157,7 +169,7 @@ impl Hid {
                 let report = &self.buf[..(n as usize).min(self.buf.len())];
                 #[cfg(test)]
                 { let k = report.len().min(self.last.len()); self.last[..k].copy_from_slice(&report[..k]); }
-                if let Some(b) = buttons(self.model, self.bluetooth, report) { latest = Some(b); }
+                if let Some(b) = sample(self.model, self.bluetooth, report) { latest = Some(b); }
             }
         }
         Ok(latest)
@@ -286,6 +298,33 @@ mod tests {
         assert_eq!(buttons(DualShock4, true, &[0x11]), None);         // too short for the flag
     }
 
+    #[test]
+    fn reads_analog_triggers() {
+        // DualSense USB: triggers at bytes 5/6 when buttons[0] is byte 8
+        let mut usb = vec![0u8; 64]; usb[0] = 0x01; usb[5] = 200; usb[6] = 120; usb[8] = 0x08;
+        let s = sample(DualSense, false, &usb).unwrap();
+        assert_eq!((s.lt, s.rt, s.buttons), (200, 120, 0));
+        // DualSense full Bluetooth: bytes 6/7 when buttons[0] is byte 9
+        let mut full = vec![0u8; 78]; full[0] = 0x31; full[6] = 55; full[7] = 99; full[9] = 0x08;
+        let s = sample(DualSense, true, &full).unwrap();
+        assert_eq!((s.lt, s.rt), (55, 99));
+        // DualSense short Bluetooth 0x01: bytes 2/3 when buttons[0] is byte 5
+        let mut short = vec![0u8; 10]; short[0] = 0x01; short[2] = 7; short[3] = 8; short[5] = 0x08;
+        let s = sample(DualSense, true, &short).unwrap();
+        assert_eq!((s.lt, s.rt), (7, 8));
+        // DualShock 4 USB: buttons[0] at 5, triggers at 8/9
+        let mut ds4 = vec![0u8; 64]; ds4[0] = 0x01; ds4[5] = 0x08; ds4[8] = 90; ds4[9] = 240;
+        let s = sample(DualShock4, false, &ds4).unwrap();
+        assert_eq!((s.lt, s.rt), (90, 240));
+        // DualShock 4 full Bluetooth 0x11: buttons[0] at 7, triggers at 10/11
+        let mut ds4bt = vec![0u8; 78]; ds4bt[0] = 0x11; ds4bt[1] = 0xc0; ds4bt[7] = 0x08; ds4bt[10] = 11; ds4bt[11] = 22;
+        let s = sample(DualShock4, true, &ds4bt).unwrap();
+        assert_eq!((s.lt, s.rt), (11, 22));
+        // short pad: no trigger bytes -> None
+        let mut tiny = vec![0u8; 6]; tiny[0] = 0x11; tiny[1] = 0xc0; tiny[5] = 0x08;
+        assert_eq!(sample(DualShock4, true, &tiny), None);
+    }
+
     /// Reads the real pad for 30 s and prints each change of the three buttons (D-pad left, Circle, Square) with the
     /// raw bytes 5 to 10 of the report (the button byte is one of them in every layout), so the layout can be checked against hardware:
     /// `cargo test --release live_dualsense -- --ignored --nocapture`.
@@ -295,15 +334,16 @@ mod tests {
         let mut h = Hid::open().expect("open failed").expect("no DualSense or DualShock 4 connected");
         println!("opened a {} ({}), reading for 30 s: press buttons now", h.name(), if h.bluetooth { "Bluetooth" } else { "USB" });
         let t0 = std::time::Instant::now();
-        let (mut last, mut last_raw) = (u16::MAX, [0xffu8; 6]);
+        let (mut last, mut last_raw) = (Sample { buttons: u16::MAX, lt: 255, rt: 255 }, [0xffu8; 6]);
         while t0.elapsed() < Duration::from_secs(30) {
             let r = h.poll();
             let raw = [h.last[5], h.last[6], h.last[7], h.last[8], h.last[9], h.last[10]];
             match r {
-                Ok(Some(b)) if b != last || raw != last_raw => {
-                    println!("{:>6} ms  dpad-left {:<5} circle {:<5} square {:<5}  bytes 5..10 = {:02x?}  (id {:02x}, {} reports)",
-                             t0.elapsed().as_millis(), b & DPAD_LEFT != 0, b & B != 0, b & X != 0, raw, h.last[0], h.reports);
-                    last = b; last_raw = raw;
+                Ok(Some(s)) if s != last || raw != last_raw => {
+                    println!("{:>6} ms  dpad-left {:<5} circle {:<5} square {:<5} LT {:<3} RT {:<3}  bytes 5..10 = {:02x?}  (id {:02x}, {} reports)",
+                             t0.elapsed().as_millis(), s.buttons & DPAD_LEFT != 0, s.buttons & B != 0, s.buttons & X != 0,
+                             s.lt, s.rt, raw, h.last[0], h.reports);
+                    last = s; last_raw = raw;
                 }
                 Ok(_) => {}
                 Err(()) => panic!("the pad went away"),

@@ -227,6 +227,15 @@ fn handle_command(payload: &str) {
                 crate::log(&format!("menu: set {key} = {value} -> {ok}"));
             }
         }
+        "volume" => {
+            let car = json_get(payload, "car").map(|v| v == "true" || v == "1").unwrap_or(false);
+            if let Some(v) = json_get(payload, "value").and_then(|v| v.trim().parse::<i32>().ok()) {
+                let v = v.clamp(0, 100) as u8;
+                let changed = crate::volume::set_level(car, v);
+                crate::log(&format!("menu: station volume {} = {v}%{}", if car { "car" } else { "on foot" }, if changed { "" } else { " (unchanged)" }));
+                emit_state_now();
+            }
+        }
         "emit" => { emit_state_now(); }
         _ => {}
     }
@@ -257,7 +266,7 @@ pub fn state_json(title: &str, artist: &str, status: &str) -> String {
     sources.push(']');
     let mode = crate::source::requested_mode();
     format!(
-        "{{\"author\":\"vzlslvt\",\"version\":\"0.2.0-dev\",\"source\":\"{}\",\"label\":\"{}\",\"mode\":\"{}\",\"station\":\"{}\",\"title\":\"{}\",\"artist\":\"{}\",\"status\":\"{}\",\"hotkey\":\"{}\",\"pad\":\"{}\",\"autostart\":{},\"pause_on_start\":{},\"sources\":{}}}",
+        "{{\"author\":\"vzlslvt\",\"version\":\"0.2.0-dev\",\"source\":\"{}\",\"label\":\"{}\",\"mode\":\"{}\",\"station\":\"{}\",\"title\":\"{}\",\"artist\":\"{}\",\"status\":\"{}\",\"hotkey\":\"{}\",\"pad\":\"{}\",\"autostart\":{},\"pause_on_start\":{},\"vol_car\":{},\"vol_portable\":{},\"in_car\":{},\"volume\":{},\"sources\":{}}}",
         cur.id,
         crate::source::json_escape(cur.label),
         crate::source::json_escape(&mode),
@@ -269,6 +278,10 @@ pub fn state_json(title: &str, artist: &str, status: &str) -> String {
         crate::source::json_escape(&crate::source::config_value("gui_pad").unwrap_or_else(|| "LB+DPAD_UP".into())),
         if crate::source::config_bool("autostart", true) { "true" } else { "false" },
         if crate::source::config_bool("pause_on_start", true) { "true" } else { "false" },
+        crate::volume::level(true),
+        crate::volume::level(false),
+        if crate::volume::in_car() { "true" } else { "false" },
+        crate::volume::current(),
         sources)
 }
 

@@ -327,7 +327,7 @@ unsafe fn build(blk: &mut [f32; FRAMES * 3]) {
         let step = crate::loud::RAMP_DB_PER_S * FRAMES as f32 / SR as f32;
         let next = if want > cur { (cur + step).min(want) } else { (cur - step).max(want) };
         NORM_DB.store(next.to_bits(), Ordering::Relaxed);
-        let g = f(&GAIN);
+        let g = f(&GAIN) * crate::volume::station_gain();
         let g0 = g * 10f32.powf(cur / 20.0);
         let dg = (g * 10f32.powf(next / 20.0) - g0) / FRAMES as f32;
         for k in 0..FRAMES {

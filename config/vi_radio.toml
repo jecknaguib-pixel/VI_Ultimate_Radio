@@ -32,6 +32,12 @@ world_radios = false
 controller_skip = true
 album_art = false
 
+# Station volume control (0-100%, car and on foot saved separately):
+#   Ctrl+Up / Ctrl+Down        5% per step (hold to repeat)
+#   hold radio wheel + LT/RT  10% per step
+# The two levels are also in the F8 menu (Settings) and saved next to the DLL.
+station_volume = true
+
 # Output level of the station relative to the game's stations, in dB.
 volume_db = 0.0
 

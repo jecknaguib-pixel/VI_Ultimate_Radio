@@ -16,6 +16,10 @@ local state = {
     pad = "LB+DPAD_UP",
     autostart = true,
     pause_on_start = true,
+    vol_car = 100,
+    vol_portable = 100,
+    in_car = false,
+    volume = 100,
     sources = {},
 }
 
@@ -64,6 +68,7 @@ local function build_sources_rows(): { any }
     table.insert(rows, UI.info("Author", "by vzlslvt  -  0.2.0-dev"))
     table.insert(rows, UI.info(state.station or "VI Radio", state.status or "idle"))
     table.insert(rows, UI.info("Source", (state.label or "not selected") .. (state.mode == "auto" and "  [auto]" or "")))
+    table.insert(rows, UI.info("Volume", tostring(state.volume or 100) .. "%" .. (state.in_car and "  [car]" or "  [on foot]")))
     table.insert(rows, UI.action("Now playing", nil, { desc = now_line() }))
 
     table.insert(rows, UI.header("Transport"))
@@ -114,6 +119,15 @@ local function build_settings_rows(): { any }
     table.insert(rows, UI.choice("Menu pad combo", PAD_OPTIONS, find_option(PAD_OPTIONS, state.pad), function(text)
         send({ cmd = "set", key = "gui_pad", value = text })
     end))
+    table.insert(rows, UI.header("Station volume"))
+    table.insert(rows, UI.slider("Volume in a car", { min = 0, max = 100, step = 5, value = state.vol_car or 100, format = "%d%%",
+        desc = "Station volume while in a vehicle. Also Ctrl+Up / Ctrl+Down (5%), or hold the radio wheel and press LT / RT (10%)." }, function(v)
+        send({ cmd = "volume", car = true, value = tostring(math.floor(v)) })
+    end))
+    table.insert(rows, UI.slider("Volume on foot", { min = 0, max = 100, step = 5, value = state.vol_portable or 100, format = "%d%%",
+        desc = "Station volume outside a vehicle. Also Ctrl+Up / Ctrl+Down (5%), or hold the radio wheel and press LT / RT (10%)." }, function(v)
+        send({ cmd = "volume", car = false, value = tostring(math.floor(v)) })
+    end))
     table.insert(rows, UI.info("Config file", "plugins/vi_radio.toml"))
     return rows
 end
@@ -139,6 +153,9 @@ local function build_help_rows(): { any }
         "Press " .. state.hotkey .. " on the keyboard, or " .. state.pad .. " on the gamepad, to open this menu.\n\nOn the radio wheel the station is called " .. (state.station or "VI Radio") .. "."))
     table.insert(rows, help_topic("Switching sources",
         "When you pick another source, the previous player is paused first, then the new one starts and is captured immediately."))
+    table.insert(rows, UI.header("Volume"))
+    table.insert(rows, help_topic("Station volume",
+        "The station has its own volume, 0-100%, separate for a car and for on foot, and saved between sessions.\n\nKeyboard: Ctrl+Up / Ctrl+Down (5% per step, hold to repeat).\nGamepad: hold the radio wheel (d-pad left; Q or CapsLock in a car, Left on foot) and press LT / RT (10% per step).\n\nBoth levels are also in Settings."))
     return rows
 end
 
@@ -161,6 +178,13 @@ local function apply_state(payload: any)
     if type(payload.pad) == "string" and payload.pad ~= "" then state.pad = payload.pad end
     if type(payload.autostart) == "boolean" then state.autostart = payload.autostart end
     if type(payload.pause_on_start) == "boolean" then state.pause_on_start = payload.pause_on_start end
+    local vc = tonumber(payload.vol_car)
+    if vc ~= nil then state.vol_car = math.floor(vc) end
+    local vp = tonumber(payload.vol_portable)
+    if vp ~= nil then state.vol_portable = math.floor(vp) end
+    local vn = tonumber(payload.volume)
+    if vn ~= nil then state.volume = math.floor(vn) end
+    if type(payload.in_car) == "boolean" then state.in_car = payload.in_car end
     if type(payload.sources) == "table" then state.sources = payload.sources end
     if sources_list ~= nil and not UI.is_open(page) then rebuild() end
 end

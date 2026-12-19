@@ -180,7 +180,15 @@ fn run() {
     if l.pause_on_start { l.start_check = Some(Instant::now() + START_CHECK); } else { log(&format!("link: pause_on_start = false: {} playing outside the game is left alone", crate::source::label())); }
     l.continuous = toml_bool(&toml, "continuous_playback").unwrap_or(false);
     if l.continuous { log(&format!("link: continuous_playback = true: once the station has played, {} plays on (unheard) while you are away from it", crate::source::label())); }
-    if toml_bool(&toml, "controller_skip").unwrap_or(true) { crate::pad::start(); } else { log("link: controller_skip = false: no skipping from the controller"); }
+    let skip_on = toml_bool(&toml, "controller_skip").unwrap_or(true);
+    let vol_on = toml_bool(&toml, "station_volume").unwrap_or(true);
+    if skip_on || vol_on {
+        crate::pad::start(skip_on, vol_on);
+        if !skip_on { log("link: controller_skip = false: no skipping from the controller"); }
+        if !vol_on { log("link: station_volume = false: no station volume hotkeys"); }
+    } else {
+        log("link: controller_skip = false and station_volume = false: pad thread not started");
+    }
     let world = toml_bool(&toml, "world_radios").unwrap_or(false);
     WORLD_RADIOS.store(world, Ordering::Relaxed);
     log(if world { "link: world_radios = true: radios in the world tuned to the station play the source too" }
@@ -401,6 +409,7 @@ impl Link {
     fn tick(&mut self) -> windows::core::Result<()> {
         let image = crate::image_base();
         let r = if image != 0 { radio_object(image) } else { 0 };
+        crate::volume::set_in_car(in_vehicle(r));
         let clone = crate::setup::CLONE.load(Ordering::Relaxed);
         // the player's car radio, driver or passenger (current_station alone is 0 for a passenger)
         let (cur, on) = if r != 0 { (unsafe { player_station(image, r) }, radio_on(r)) } else { (0, false) };
