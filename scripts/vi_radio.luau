@@ -43,10 +43,15 @@ end
 
 local function now_line(): string
     if state.title == nil or state.title == "" then
-        return state.label .. " (" .. state.status .. ")"
+        local label = if state.label ~= nil and state.label ~= "" then state.label else "no source"
+        return label .. " (" .. (state.status or "idle") .. ")"
     end
     local artist = if state.artist ~= nil and state.artist ~= "" then " - " .. state.artist else ""
     return state.title .. artist
+end
+
+local function help_topic(label: string, body: string): any
+    return UI.action(label, nil, { desc = body })
 end
 
 local page: any = nil
@@ -57,8 +62,9 @@ local help_list: any = nil
 local function build_sources_rows(): { any }
     local rows: { any } = {}
     table.insert(rows, UI.info("Author", "by vzlslvt  -  0.2.0-dev"))
-    table.insert(rows, UI.info(state.station or "VI Radio", now_line()))
-    table.insert(rows, UI.info("Source", state.label .. (state.mode == "auto" and "  [auto]" or "")))
+    table.insert(rows, UI.info(state.station or "VI Radio", state.status or "idle"))
+    table.insert(rows, UI.info("Source", (state.label or "not selected") .. (state.mode == "auto" and "  [auto]" or "")))
+    table.insert(rows, UI.action("Now playing", nil, { desc = now_line() }))
 
     table.insert(rows, UI.header("Transport"))
     table.insert(rows, UI.action("Play", function() send({ cmd = "play" }) end))
@@ -98,7 +104,7 @@ local function build_settings_rows(): { any }
     table.insert(rows, UI.info("Author", "by vzlslvt  -  0.2.0-dev"))
     table.insert(rows, UI.toggle("Autostart player", state.autostart, function(v)
         send({ cmd = "set", key = "autostart", value = if v then "true" else "false" })
-    end, { desc = "Start the selected app minimized when the game starts, if it is not running." }))
+    end, { desc = "Start the selected app when the game starts, if it is not running. Playback begins only on first use." }))
     table.insert(rows, UI.toggle("Pause on game start", state.pause_on_start, function(v)
         send({ cmd = "set", key = "pause_on_start", value = if v then "true" else "false" })
     end, { desc = "Pause a player that was already playing when the world loads." }))
@@ -114,16 +120,25 @@ end
 
 local function build_help_rows(): { any }
     local rows: { any } = {}
-    table.insert(rows, UI.info("VI Radio", "by vzlslvt"))
+    table.insert(rows, UI.header("About"))
+    table.insert(rows, help_topic("VI Radio - by vzlslvt",
+        "One station on the radio wheel for every player on the PC.\n\nVersion 0.2.0-dev."))
     table.insert(rows, UI.header("How to choose"))
-    table.insert(rows, UI.info("Browser", "For SoundCloud, YouTube Music, VK or any web player choose the browser where it plays. The whole browser's audio is captured."))
-    table.insert(rows, UI.info("Local files", "Play MP3/FLAC in a desktop player that shows Windows media controls: Windows Media Player, AIMP, foobar2000, MusicBee, VLC, MPC-HC/BE, PotPlayer, Winamp. Pick that player here."))
-    table.insert(rows, UI.info("Auto", "Use Auto when you switch players often: VI Radio follows the playing media session."))
-    table.insert(rows, UI.info("Spotify local files", "Spotify local files get loudness normalization as streamed songs."))
-    table.insert(rows, UI.info("Custom player", "If your player is not listed, add custom_sources in vi_radio.toml: id|Label|exe.exe|smtc-id. It then appears in the Custom players group."))
-    table.insert(rows, UI.header("Keys"))
-    table.insert(rows, UI.info("Menu", state.hotkey .. " (keyboard), " .. state.pad .. " (gamepad)"))
-    table.insert(rows, UI.info("Menu", "On the radio wheel the station is called " .. (state.station or "VI Radio") .. "."))
+    table.insert(rows, help_topic("Browsers",
+        "For SoundCloud, YouTube Music, VK or any web player, choose the browser where it plays. The whole browser's audio is captured."))
+    table.insert(rows, help_topic("Local players",
+        "Play MP3 / FLAC files in a desktop player that shows Windows media controls: Windows Media Player, AIMP, foobar2000, MusicBee, VLC, MPC-HC, MPC-BE, PotPlayer or Winamp. Pick that player here."))
+    table.insert(rows, help_topic("Auto",
+        "Use Auto when you switch players often: VI Radio follows the playing media session."))
+    table.insert(rows, help_topic("Spotify local files",
+        "Spotify local files get the same loudness normalization as streamed songs."))
+    table.insert(rows, help_topic("Custom player",
+        "If your player is not listed, add custom_sources in vi_radio.toml: id|Label|exe.exe|smtc-id. It then appears in the Custom players group."))
+    table.insert(rows, UI.header("Controls"))
+    table.insert(rows, help_topic("Menu",
+        "Press " .. state.hotkey .. " on the keyboard, or " .. state.pad .. " on the gamepad, to open this menu.\n\nOn the radio wheel the station is called " .. (state.station or "VI Radio") .. "."))
+    table.insert(rows, help_topic("Switching sources",
+        "When you pick another source, the previous player is paused first, then the new one starts and is captured immediately."))
     return rows
 end
 

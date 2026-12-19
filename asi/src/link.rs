@@ -25,6 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use windows_collections::IVectorView;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession as Session, GlobalSystemMediaTransportControlsSessionManager as Manager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
@@ -356,6 +357,43 @@ impl Link {
         Ok(())
     }
 
+    /// Switch the selected source: pause every playing media session of the
+    /// previous source first, then reset per-source state. True when changed.
+    fn switch_source(&mut self, sessions: &IVectorView<Session>, src_now: &str) -> bool {
+        if self.source_id == src_now { return false; }
+        if !self.source_id.is_empty() {
+            let prev = self.source_id.clone();
+            let prev_label = crate::source::find(&prev).map(|d| d.label).unwrap_or(prev.as_str());
+            let mut paused = false;
+            for i in 0..sessions.Size().unwrap_or(0) {
+                let Ok(old_s) = sessions.GetAt(i) else { continue };
+                if !crate::source::session_matches(&old_s, &prev) { continue; }
+                let old_playing = old_s.GetPlaybackInfo().ok().and_then(|p| p.PlaybackStatus().ok())
+                    .map(|st| st == Status::Playing).unwrap_or(false);
+                if !old_playing { continue; }
+                match old_s.TryPauseAsync().and_then(|op| op.join()) {
+                    Ok(true) => paused = true,
+                    Ok(false) => log(&format!("link: previous source {prev_label} refused to pause")),
+                    Err(e) => log(&format!("link: pausing previous source {prev_label} failed: {e}")),
+                }
+            }
+            if paused { log(&format!("link: paused previous source {prev_label} before switching to {}", crate::source::label())); }
+            log(&format!("link: source -> {} ({src_now})", crate::source::label()));
+        }
+        self.source_id = src_now.to_string();
+        self.manual_pause = false;
+        self.ours_playing = false;
+        self.was_playing = false;
+        self.last_playing = false;
+        self.last_song = (String::new(), String::new());
+        self.raw = (String::new(), String::new(), String::new(), -2);
+        self.all = None;
+        self.read_since = None;
+        self.local = if crate::source::is_spotify() { None } else { Some(false) };
+        self.local_until = Some(Instant::now() + LOCAL_LOOK);
+        true
+    }
+
     fn state(&mut self, s: String) {
         if s != self.last_state { log(&format!("link: {s}")); self.last_state = s; }
     }
@@ -430,7 +468,7 @@ impl Link {
             self.next_mgr_try = Instant::now() + Duration::from_secs(5);
             self.mgr = Some(Manager::RequestAsync()?.join()?);
         }
-        let Some(mgr) = self.mgr.as_ref() else { return Ok(()) };
+        let Some(mgr) = self.mgr.clone() else { return Ok(()) };
         let sessions = mgr.GetSessions()?;
         let n = sessions.Size()?;
         let requested = crate::source::requested_mode();
@@ -462,29 +500,8 @@ impl Link {
                             break;
                         }
                     }
-                    // preferred app is running but has no media session yet: bring it up once
-                    // (focus window, press K, return focus) and wait for its session instead of
-                    // silently switching to some paused player.
                     if picked.is_none() && crate::source::is_running(d.id) {
                         crate::source::set_current(d.id);
-                        let _ = crate::source::poke_source(d.id);
-                        std::thread::sleep(Duration::from_millis(350));
-                        if let Ok(mgr2) = Manager::RequestAsync().and_then(|op| op.join()) {
-                            if let Ok(sessions2) = mgr2.GetSessions() {
-                                let n2 = sessions2.Size().unwrap_or(0);
-                                for i in 0..n2 {
-                                    if let Ok(s) = sessions2.GetAt(i) {
-                                        if crate::source::session_matches(&s, d.id) { picked = Some(s); break; }
-                                    }
-                                }
-                            }
-                        }
-                        if picked.is_none() {
-                            self.state(format!("ours={want} radio_on={on} source={} waiting for session", d.id));
-                            crate::ui_update("", "", "waiting for app");
-                            crate::vise_bridge::emit_state_if_changed("", "", "waiting for app");
-                            return Ok(());
-                        }
                     }
                 }
             }
@@ -513,30 +530,61 @@ impl Link {
                 if picked.is_some() { break; }
             }
         }
+        // The selected source is running but has no media session yet.
+        if picked.is_none() {
+            let id = crate::source::current_id();
+            if crate::source::is_running(id) {
+                self.switch_source(&sessions, id);
+                if !want {
+                    // still loading / station not in use: only the app runs, never start playback here
+                    self.state(format!("ours={want} radio_on={on} source={id} waiting for app"));
+                    crate::ui_update("", "", "idle");
+                    crate::vise_bridge::emit_state_if_changed("", "", "idle");
+                    return Ok(());
+                }
+                // first use of the station: lower the app BEFORE starting playback so the
+                // very first frame is already captured, then poke it once to create its
+                // media session and wait for that session.
+                if inj { self.vol.lower_now(false); }
+                let _ = crate::source::poke_source(id);
+                for _ in 0..5 {
+                    std::thread::sleep(Duration::from_millis(120));
+                    if let Ok(mgr2) = Manager::RequestAsync().and_then(|op| op.join()) {
+                        if let Ok(sessions2) = mgr2.GetSessions() {
+                            let n2 = sessions2.Size().unwrap_or(0);
+                            for i in 0..n2 {
+                                if let Ok(s) = sessions2.GetAt(i) {
+                                    if crate::source::session_matches(&s, id) { picked = Some(s); break; }
+                                }
+                            }
+                        }
+                    }
+                    if picked.is_some() { break; }
+                }
+                if picked.is_none() {
+                    self.state(format!("ours={want} radio_on={on} source={id} waiting for session"));
+                    crate::vise_bridge::emit_state_if_changed("", "", "waiting for app");
+                    return Ok(());
+                }
+            }
+        }
         let Some(s) = picked else {
+            // Make sure a source switch still pauses the previous player even when the
+            // newly chosen source has no session or is not installed/running.
+            let id = crate::source::current_id();
+            let prev_was_playing = !self.source_id.is_empty() && self.source_id != id;
+            self.switch_source(&sessions, id);
             if !skips.is_empty() { log(&format!("pad: skip ignored ({} is not running)", crate::source::label())); }
             let _ = crate::vise_bridge::take_commands();
             self.start_check = None; // not running when the game started: nothing to pause
             crate::dance::MUSIC.store(false, Ordering::Relaxed);
-            self.state(format!("ours={want} radio_on={on} source={} running=false", crate::source::current_id()));
+            self.state(format!("ours={want} radio_on={on} source={id} running=false{}", if prev_was_playing { " (switched)" } else { "" }));
             crate::ui_update("", "", "not running");
             crate::vise_bridge::emit_state_if_changed("", "", "not running");
             return Ok(());
         };
         let src_now = crate::source::current_id();
-        if self.source_id != src_now {
-            if !self.source_id.is_empty() { log(&format!("link: source -> {} ({src_now})", crate::source::label())); }
-            self.source_id = src_now.to_string();
-            self.manual_pause = false;
-            self.ours_playing = false;
-            self.was_playing = false;
-            self.last_song = (String::new(), String::new());
-            self.raw = (String::new(), String::new(), String::new(), -2);
-            self.all = None;
-            self.read_since = None;
-            self.local = if crate::source::is_spotify() { None } else { Some(false) };
-            self.local_until = Some(Instant::now() + LOCAL_LOOK);
-        }
+        let source_changed = self.switch_source(&sessions, src_now);
         if crate::source::is_spotify() && self.loud.is_on() && !FILES_STARTED.swap(true, Ordering::SeqCst) {
             crate::files::start(self.loud.file_keys());
         }
@@ -554,6 +602,9 @@ impl Link {
         if !self.pause_on_start { self.start_check = None; }
         let status = s.GetPlaybackInfo()?.PlaybackStatus()?;
         let mut playing = status == Status::Playing;
+        if want && inj && source_changed {
+            self.vol.lower_now(playing);
+        }
         // game start (pause_on_start): Spotify playing on the PC is paused once. The first look at its play state
         // decides (before anything else here can fail); a failed or refused pause is tried again until the deadline.
         if let Some(until) = self.start_check {
@@ -617,6 +668,9 @@ impl Link {
             if self.manual_pause {
                 self.ours_playing = false;
             } else {
+                // lower the player's own output BEFORE asking it to play, so the first audible
+                // frame is already the captured stream through the game
+                if inj { self.vol.lower_now(false); }
                 s.TryPlayAsync()?.join()?; self.ours_playing = true;
             }
         } else if !want && playing && self.ours_playing && !grace {

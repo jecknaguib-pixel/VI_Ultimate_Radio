@@ -539,9 +539,11 @@ pub fn find_exe(id: &str) -> Option<String> {
     candidates.into_iter().find(|p| !p.is_empty() && std::path::Path::new(p).is_file())
 }
 
-fn launch_minimized(exe: &str) -> bool {
+/// Start an app in its normal window state (never left minimized in a half-shown state);
+/// the focus watcher hands focus back to the game if the freshly started app steals it.
+fn launch_app(exe: &str) -> bool {
     use windows_sys::Win32::System::Threading::{CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW};
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWMINNOACTIVE;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let exe_w = wide(exe);
     let mut cmd = format!("\"{exe}\"");
     let mut cmd_w: Vec<u16> = cmd.encode_utf16().collect();
@@ -549,7 +551,7 @@ fn launch_minimized(exe: &str) -> bool {
     let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
     si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
     si.dwFlags = windows_sys::Win32::System::Threading::STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_SHOWMINNOACTIVE as u16;
+    si.wShowWindow = SW_SHOWNORMAL as u16;
     let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
     let ok = unsafe {
         CreateProcessW(exe_w.as_ptr(), cmd_w.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 0, 0,
@@ -574,9 +576,9 @@ pub fn ensure_autostart() {
     if is_running(&id) { return; }
     match find_exe(&id) {
         Some(exe) => {
-            if launch_minimized(&exe) {
-                crate::log(&format!("autostart: {id} was not running; launched minimized"));
-                tame_launched(&id, 6000);
+            if launch_app(&exe) {
+                crate::log(&format!("autostart: {id} was not running; launched (no playback until first use)"));
+                tame_launched(&id, 8000);
             } else {
                 crate::log(&format!("autostart: could not launch {id} ({exe})"));
             }
@@ -593,8 +595,9 @@ pub fn launch(id: &str) -> bool {
     if is_running(id) { return true; }
     match find_exe(id) {
         Some(exe) => {
-            let ok = launch_minimized(&exe);
+            let ok = launch_app(&exe);
             crate::log(&format!("launch: {id} -> {} ({exe})", if ok { "started" } else { "failed" }));
+            if ok { tame_launched(&id, 4000); }
             ok
         }
         None => {
@@ -652,10 +655,6 @@ fn top_windows_for_pids(pids: &[u32]) -> Vec<isize> {
     if f.pids.is_empty() { return Vec::new(); }
     unsafe { EnumWindows(Some(each), &mut f as *mut Found as LPARAM); }
     f.out
-}
-
-fn source_windows(id: &str) -> Vec<isize> {
-    top_windows_for_pids(&source_pids_for(id))
 }
 
 /// The largest visible top-level window of this process (the game window).
@@ -742,7 +741,7 @@ pub fn poke_source(id: &str) -> bool {
     }
     std::thread::sleep(std::time::Duration::from_millis(160));
     if let Some(g) = game { set_foreground(g); } else { restore_game_focus(); }
-    crate::log(&format!("autostart: pressed K in {id} to start its media session"));
+    crate::log(&format!("first use: pressed K in {id} to start its media session"));
     true
 }
 
@@ -755,39 +754,43 @@ pub fn preferred_source() -> String {
     "yandex".to_string()
 }
 
-/// After launching a player, keep it minimized and give focus back to the
-/// game if the freshly started Electron/win32 app took it.
+/// After launching a player, give focus back to the game if the freshly
+/// started app takes it. It never minimizes or otherwise touches the app's
+/// windows, and it stops as soon as the game has kept focus for a moment, so
+/// opening the app yourself is never fought.
 fn tame_launched(id: &str, wait_ms: u64) {
     let id = id.to_string();
     std::thread::spawn(move || {
-        use windows_sys::Win32::Foundation::HWND;
         use windows_sys::Win32::UI::WindowsAndMessaging::*;
         let end = std::time::Instant::now() + std::time::Duration::from_millis(wait_ms);
-        let mut saw = false;
+        let mut seen_app = false;
+        let mut calm_since: Option<std::time::Instant> = None;
         while std::time::Instant::now() < end {
             let pids = source_pids_for(&id);
             if !pids.is_empty() {
-                let wins = top_windows_for_pids(&pids);
-                for &w in &wins {
-                    saw = true;
-                    unsafe {
-                        if IsWindowVisible(w as HWND) != 0 && IsIconic(w as HWND) == 0 {
-                            ShowWindow(w as HWND, SW_MINIMIZE);
-                        }
-                    }
-                }
+                if !seen_app { seen_app = !top_windows_for_pids(&pids).is_empty(); }
                 let fg = unsafe { GetForegroundWindow() };
                 let mut fgpid = 0u32;
-                if !fg.is_null() {
-                    unsafe { GetWindowThreadProcessId(fg, &mut fgpid); }
-                    if pids.contains(&fgpid) { restore_game_focus(); }
-                }
-                if saw {
-                    // keep watching a little longer: Electron often steals focus a second time
-                    // after its first window appears
+                if !fg.is_null() { unsafe { GetWindowThreadProcessId(fg, &mut fgpid); } }
+                if pids.contains(&fgpid) && fg != std::ptr::null_mut() {
+                    // the freshly started app took focus: hand it back to the game once
+                    calm_since = None;
+                    restore_game_focus();
+                    crate::log(&format!("autostart: {id} took focus; returned to the game"));
+                } else if let Some(g) = game_window() {
+                    if fg as isize == g {
+                        if seen_app {
+                            let t = *calm_since.get_or_insert_with(std::time::Instant::now);
+                            // stable for a moment after the window appeared: no late focus grab expected
+                            if t.elapsed() >= std::time::Duration::from_millis(1400) { break; }
+                        }
+                    } else if seen_app {
+                        // the user switched to some other window themselves: do not interfere
+                        break;
+                    }
                 }
             }
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::thread::sleep(std::time::Duration::from_millis(70));
         }
     });
 }

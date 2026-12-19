@@ -632,14 +632,31 @@ impl SourceVolume {
         }
     }
 
+    /// Called right before starting playback so volume is already low when sound begins.
+    pub fn lower_now(&mut self, playing: bool) {
+        unsafe { self.lower(playing); }
+    }
+
     unsafe fn lower(&mut self, playing: bool) {
         let src = crate::source::current_id().to_string();
         if let Some(prev) = self.saved_source.as_deref() {
             if !prev.eq_ignore_ascii_case(&src) {
                 // the menu switched sources while the old one was lowered: put the old one back first.
-                // If that fails (old app closed, lock busy), keep retrying the old restore and do NOT
-                // lower the new app until the old one is safe.
-                self.restore_now();
+                // If it has exited, its per-app volume went with it: drop the saved state.
+                if !crate::source::is_running(prev) {
+                    if let Some(_lock) = FileLock::take() {
+                        let _ = std::fs::remove_file(vol_file());
+                        let prev_label = crate::source::find(prev).map(|d| d.label).unwrap_or(prev);
+                        log(&format!("inject: {prev_label} is not running; dropped its saved volume"));
+                        self.saved = None;
+                        self.saved_source = None;
+                        self.restore_due = None;
+                    }
+                } else {
+                    // If that fails (lock busy / session not ready), keep retrying the old restore and do NOT
+                    // lower the new app until the old one is safe.
+                    self.restore_now();
+                }
                 if self.saved.is_some() {
                     FEED.store(false, Ordering::SeqCst);
                     COMP.store(1f32.to_bits(), Ordering::SeqCst);
