@@ -1,0 +1,117 @@
+# VI Ultimate Radio
+
+**by vzlslvt**
+
+[English](README.md)
+
+Одна станция на радио в **6 / VI** для любого плеера на ПК: Яндекс Музыка, Spotify, браузеры и локальные плееры.
+
+## Требования
+
+- Windows 10/11 x64.
+- 6 / VI, сборка **1.0.2.1**, запуск через Larp / Vodka.
+- **VISE 0.7.1+** с `vise-luau.asi` и `scripts/lib/ui_kit.luau` (через него работает меню F8).
+
+## Установка
+
+1. Удалите из `plugins` старые `yandex_radio*.asi`, `yandex_radio.toml`, `vi_radio.asi`, `vi_radio.toml`, а из `scripts` — `vi_radio.luau` (файлы `*_level*.txt` можно оставить).
+2. Скопируйте в `plugins`:
+   - `vi_ultimate_radio.asi`
+   - `vi_ultimate_radio.toml`
+3. Скопируйте в `scripts`:
+   - `vi_ultimate_radio.luau`
+4. Запустите игру через VISE.
+
+Старые уровни громкости из `vi_radio_level*.txt` / `yandex_radio_level*.txt` подхватываются автоматически при первом запуске, если новых файлов ещё нет.
+
+## Управление
+
+| Действие | Клавиатура | Геймпад |
+| --- | --- | --- |
+| Меню VI Ultimate Radio | **F8** (`gui_hotkey`) | **LB + D-pad вверх** (`gui_pad`) |
+| Громкость станции | **Ctrl + ↑ / Ctrl + ↓**, шаг 5% (с повтором) | Удерживать меню радио (D-pad влево; в машине также Q / CapsLock, пешком ←) + **LT / RT**, шаг 10% |
+| Следующий / предыдущий трек в меню радио | — | Удерживать **D-pad влево** + **B / X** (XInput) или **Circle / Square** (DualSense, DualShock 4) |
+
+В меню **F8** три вкладки:
+
+- **Menu** — текущий источник, трек и громкость; выбор источника; Play / Pause / Next / Previous; запуск приложения.
+- **Settings** — автозапуск, пауза при старте, клавиша и комбинация меню, громкость станции в машине и пешком.
+- **Help** — краткие подсказки по источникам, громкости и управлению.
+
+## Источники
+
+- **Десктоп:** `yandex`, `spotify`, `apple`, `deezer`, `tidal`, `vk`, `twitch`.
+- **Браузеры:** `edge`, `chrome`, `firefox`, `opera`, `brave`, `yandexbrowser`, `vivaldi` — SoundCloud, YouTube Music, VK и любой веб-плеер.
+- **Локальные плееры:** `wmp`, `aimp`, `foobar`, `musicbee`, `vlc`, `mpc-hc`, `mpc-be`, `potplayer`, `winamp` — MP3, FLAC и другие форматы, которые плеер отдаёт в медиасессию Windows (SMTC).
+
+Выбор источника — вручную или `source = "auto"` (приоритет — `source_order`). Если плеера нет в списке, добавьте его в `vi_ultimate_radio.toml`:
+
+```toml
+# id | название | exe через запятую | фрагменты app-id медиасессии через запятую
+custom_sources = "myplayer|My Player|myplayer.exe|myplayer"
+```
+
+Несколько своих источников разделяйте `;`. После этого плеер появится в группе **Custom players** (изменения подхватываются после перезапуска игры).
+
+## Как работает
+
+- Мод загружается в процесс игры как ASI-плагин VISE; файлы игры не изменяются.
+- Звук выбранного плеера захватывается через Windows process loopback, само приложение приглушается на время эфира, а после выхода из игры громкость возвращается (есть guard на случай аварийного выхода).
+- Захваченный звук идёт через игровой радиотракт: работают игровая громкость радио, затухание с расстоянием и эффекты станций. Поверх этого действует отдельная громкость станции 0–100% (своя для машины и пешком).
+- **Автозапуск** открывает выбранное приложение при старте игры, если его нет; музыка не играет во время загрузки. Воспроизведение начинается при первом включении станции; громкость источника снижается до старта, поэтому громкого всплеска нет. Если у приложения ещё нет медиасессии, мод один раз нажимает `K` в его окне и забирает сессию. Фокус возвращается игре.
+- **Смена источника** в F8: предыдущий плеер сначала ставится на паузу, затем его громкость возвращается, и только после этого включается новый источник.
+- Команды идут через Windows SMTC напрямую выбранной медиасессии, без глобальных медиаклавиш.
+
+## Ограничения
+
+- Браузер захватывается целиком: звук с других вкладок того же браузера тоже попадёт в эфир. Для SoundCloud / YouTube Music лучше выбрать браузер, где играет только нужный плеер.
+- Локальные файлы работают через плеер, который публикует медиасессию Windows. Нормализация громкости локальных файлов и список артистов из UI Automation сделаны только для Spotify; для остальных плееров метаданные берутся из медиасессии, звук идёт как есть.
+- Если у Яндекса нет медиасессии Windows, при первом включении станции мод один раз нажимает `K` в его окне. Если приложение уже показывает сессию, нажатие не требуется.
+
+## Файлы рядом с DLL
+
+- `vi_ultimate_radio.toml` — настройки (создаётся/правится вручную или из F8 → Settings).
+- `vi_ultimate_radio_level.txt`, `vi_ultimate_radio_portable_level.txt` — громкость станции в машине и пешком.
+- `vi_ultimate_radio.log` — лог для диагностики.
+- `vi_ultimate_radio_volume.txt` — сохранённая громкость приложения на случай аварийного выхода.
+
+## Конфигурация `vi_ultimate_radio.toml`
+
+```toml
+source = "auto"                 # auto | yandex | spotify | edge | chrome | ... | aimp | wmp
+source_order = "yandex,spotify,edge,chrome,firefox,opera,brave,yandexbrowser,vivaldi,apple,deezer,tidal,vk,twitch,wmp,aimp,foobar,musicbee,vlc,mpc-hc,mpc-be,potplayer,winamp"
+station_name = "VI Ultimate Radio"
+gui_hotkey = "F8"               # клавиша меню (F3..F12)
+gui_pad = "LB+DPAD_UP"          # комбинация геймпада (OFF отключает)
+autostart = true
+autostart_source = "yandex"     # что запускать при старте игры
+pause_on_start = true           # ставить на паузу то, что играло до входа в мир
+continuous_playback = false     # не ставить на паузу при уходе с нашей станции
+world_radios = false           # учитывать также радиоприёмники в мире
+controller_skip = true          # переключение треков с геймпада
+station_volume = true           # управление громкостью станции (Ctrl+Up/Down и LT/RT)
+album_art = false               # обложка трека вместо иконки станции на колесе
+volume_db = 0.0                 # общий уровень станции относительно станций игры, дБ (-20..10)
+normalize_local_files = true    # нормализация локальных файлов Spotify
+local_files_lufs = -14.0        # целевая громкость нормализации
+# custom_sources = "myplayer|My Player|myplayer.exe|myplayer"
+```
+
+## Сборка
+
+Нужны Rust 1.100.1 и линкер MinGW-w64 (`w64devkit`):
+
+```powershell
+rustup target add x86_64-pc-windows-gnu
+$env:PATH = "<w64devkit>\bin;$env:PATH"
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = "<w64devkit>\bin\gcc.exe"
+cd asi
+cargo build --release --target x86_64-pc-windows-gnu
+```
+
+Результат `asi/target/x86_64-pc-windows-gnu/release/vi_ultimate_radio.dll` переименовать в `vi_ultimate_radio.asi`. Тесты: `cargo test --release --lib --target x86_64-pc-windows-gnu`.
+
+## Лицензия
+
+- **vzlslvt** — автор VI Ultimate Radio; MIT (`LICENSES/VI-Ultimate-Radio-MIT.txt`).
+- Проект использует открытый MIT-код **c4k3ss** (`LICENSE`) и идеи **MAARRIIK** (`LICENSES/VI-Yandex-Music-Radio-MIT.txt`); подробности — в [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

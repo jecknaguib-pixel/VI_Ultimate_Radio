@@ -2,102 +2,104 @@
 
 **by vzlslvt**
 
-Одна станция на радио в **6 / VI** для любого плеера на ПК: Яндекс Музыка, Spotify, браузеры и локальные плееры.
+[Русский](README.ru.md)
 
-## Требования
+One radio station in **6 / VI** for any player on your PC: Yandex Music, Spotify, browsers and local players.
+
+## Requirements
 
 - Windows 10/11 x64.
-- 6 / VI, сборка **1.0.2.1**, запуск через Larp / Vodka.
-- **VISE 0.7.1+** с `vise-luau.asi` и `scripts/lib/ui_kit.luau` (через него работает меню F8).
+- 6 / VI build **1.0.2.1**, launched through Larp / Vodka.
+- **VISE 0.7.1+** with `vise-luau.asi` and `scripts/lib/ui_kit.luau` (the F8 menu runs through it).
 
-## Установка
+## Installation
 
-1. Удалите из `plugins` старые `yandex_radio*.asi`, `yandex_radio.toml`, `vi_radio.asi`, `vi_radio.toml`, а из `scripts` — `vi_radio.luau` (файлы `*_level*.txt` можно оставить).
-2. Скопируйте в `plugins`:
+1. Remove old files: `yandex_radio*.asi`, `yandex_radio.toml`, `vi_radio.asi`, `vi_radio.toml` from `plugins`; `vi_radio.luau` from `scripts` (you can keep `*_level*.txt`).
+2. Copy to `plugins`:
    - `vi_ultimate_radio.asi`
    - `vi_ultimate_radio.toml`
-3. Скопируйте в `scripts`:
+3. Copy to `scripts`:
    - `vi_ultimate_radio.luau`
-4. Запустите игру через VISE.
+4. Launch the game through VISE.
 
-Старые уровни громкости из `vi_radio_level*.txt` / `yandex_radio_level*.txt` подхватываются автоматически при первом запуске, если новых файлов ещё нет.
+Old station volume levels from `vi_radio_level*.txt` / `yandex_radio_level*.txt` are migrated automatically on first launch if the new files do not exist yet.
 
-## Управление
+## Controls
 
-| Действие | Клавиатура | Геймпад |
+| Action | Keyboard | Gamepad |
 | --- | --- | --- |
-| Меню VI Ultimate Radio | **F8** (`gui_hotkey`) | **LB + D-pad вверх** (`gui_pad`) |
-| Громкость станции | **Ctrl + ↑ / Ctrl + ↓**, шаг 5% (с повтором) | Удерживать меню радио (D-pad влево; в машине также Q / CapsLock, пешком ←) + **LT / RT**, шаг 10% |
-| Следующий / предыдущий трек в меню радио | — | Удерживать **D-pad влево** + **B / X** (XInput) или **Circle / Square** (DualSense, DualShock 4) |
+| VI Ultimate Radio menu | **F8** (`gui_hotkey`) | **LB + D-pad Up** (`gui_pad`) |
+| Station volume | **Ctrl + ↑ / Ctrl + ↓**, 5% per step (hold to repeat) | Hold the radio wheel open (D-pad Left; in a car also Q / CapsLock, on foot ←) + **LT / RT**, 10% per step |
+| Next / previous track on the radio wheel | — | Hold **D-pad Left** + **B / X** (XInput) or **Circle / Square** (DualSense, DualShock 4) |
 
-В меню **F8** три вкладки:
+The **F8** menu has three tabs:
 
-- **Menu** — текущий источник, трек и громкость; выбор источника; Play / Pause / Next / Previous; запуск приложения.
-- **Settings** — автозапуск, пауза при старте, клавиша и комбинация меню, громкость станции в машине и пешком.
-- **Help** — краткие подсказки по источникам, громкости и управлению.
+- **Menu** — current source, track and volume; source selection; Play / Pause / Next / Previous; launch the app.
+- **Settings** — autostart, pause on start, menu key and combo, station volume in a car and on foot.
+- **Help** — short notes on sources, volume and controls.
 
-## Источники
+## Sources
 
-- **Десктоп:** `yandex`, `spotify`, `apple`, `deezer`, `tidal`, `vk`, `twitch`.
-- **Браузеры:** `edge`, `chrome`, `firefox`, `opera`, `brave`, `yandexbrowser`, `vivaldi` — SoundCloud, YouTube Music, VK и любой веб-плеер.
-- **Локальные плееры:** `wmp`, `aimp`, `foobar`, `musicbee`, `vlc`, `mpc-hc`, `mpc-be`, `potplayer`, `winamp` — MP3, FLAC и другие форматы, которые плеер отдаёт в медиасессию Windows (SMTC).
+- **Desktop:** `yandex`, `spotify`, `apple`, `deezer`, `tidal`, `vk`, `twitch`.
+- **Browsers:** `edge`, `chrome`, `firefox`, `opera`, `brave`, `yandexbrowser`, `vivaldi` — SoundCloud, YouTube Music, VK and any web player.
+- **Local players:** `wmp`, `aimp`, `foobar`, `musicbee`, `vlc`, `mpc-hc`, `mpc-be`, `potplayer`, `winamp` — MP3, FLAC and other formats the player exposes to Windows media controls (SMTC).
 
-Выбор источника — вручную или `source = "auto"` (приоритет — `source_order`). Если плеера нет в списке, добавьте его в `vi_ultimate_radio.toml`:
+Pick a source manually or use `source = "auto"` (priority comes from `source_order`). If your player is not listed, add it in `vi_ultimate_radio.toml`:
 
 ```toml
-# id | название | exe через запятую | фрагменты app-id медиасессии через запятую
+# id | label | exe names (comma separated) | SMTC app-id fragments (comma separated)
 custom_sources = "myplayer|My Player|myplayer.exe|myplayer"
 ```
 
-Несколько своих источников разделяйте `;`. После этого плеер появится в группе **Custom players** (изменения подхватываются после перезапуска игры).
+Separate several custom sources with `;`. The player then appears in the **Custom players** group (changes are picked up after restarting the game).
 
-## Как работает
+## How it works
 
-- Мод загружается в процесс игры как ASI-плагин VISE; файлы игры не изменяются.
-- Звук выбранного плеера захватывается через Windows process loopback, само приложение приглушается на время эфира, а после выхода из игры громкость возвращается (есть guard на случай аварийного выхода).
-- Захваченный звук идёт через игровой радиотракт: работают игровая громкость радио, затухание с расстоянием и эффекты станций. Поверх этого действует отдельная громкость станции 0–100% (своя для машины и пешком).
-- **Автозапуск** открывает выбранное приложение при старте игры, если его нет; музыка не играет во время загрузки. Воспроизведение начинается при первом включении станции; громкость источника снижается до старта, поэтому громкого всплеска нет. Если у приложения ещё нет медиасессии, мод один раз нажимает `K` в его окне и забирает сессию. Фокус возвращается игре.
-- **Смена источника** в F8: предыдущий плеер сначала ставится на паузу, затем его громкость возвращается, и только после этого включается новый источник.
-- Команды идут через Windows SMTC напрямую выбранной медиасессии, без глобальных медиаклавиш.
+- The mod loads into the game process as a VISE ASI plugin; game files are not modified.
+- The selected player's audio is captured with Windows process loopback, the app itself is muted while on air, and its volume is restored when you exit the game (a guard handles crashes).
+- Captured audio goes through the game's radio path: the game's radio volume, distance falloff and station effects apply. On top of that, the station has its own 0–100% volume, separately for car and on foot.
+- **Autostart** opens the selected app when the game starts if it is not running; nothing plays during loading. Playback starts when the station is first used, and the app volume is lowered before playback so there is no loud start. If the app has no media session yet, the mod presses `K` in its window once and takes the session. Focus returns to the game.
+- **Switching sources** in F8 pauses the previous player first, then restores its volume, and only then starts the new source.
+- Commands go directly to the selected Windows SMTC session instead of global media keys.
 
-## Ограничения
+## Limitations
 
-- Браузер захватывается целиком: звук с других вкладок того же браузера тоже попадёт в эфир. Для SoundCloud / YouTube Music лучше выбрать браузер, где играет только нужный плеер.
-- Локальные файлы работают через плеер, который публикует медиасессию Windows. Нормализация громкости локальных файлов и список артистов из UI Automation сделаны только для Spotify; для остальных плееров метаданные берутся из медиасессии, звук идёт как есть.
-- Если у Яндекса нет медиасессии Windows, при первом включении станции мод один раз нажимает `K` в его окне. Если приложение уже показывает сессию, нажатие не требуется.
+- A browser is captured as a whole: audio from other tabs of the same browser goes on air too. For SoundCloud / YouTube Music, use a browser playing only the player you need.
+- Local files work through a player that publishes a Windows media session. Loudness normalization for local files and the UI Automation artist list are Spotify-only; other players provide metadata from the media session and their audio is played as is.
+- If Yandex has no Windows media session, the mod presses `K` in its window once when the station is first used. No key press is needed if the app already exposes a session.
 
-## Файлы рядом с DLL
+## Files next to the DLL
 
-- `vi_ultimate_radio.toml` — настройки (создаётся/правится вручную или из F8 → Settings).
-- `vi_ultimate_radio_level.txt`, `vi_ultimate_radio_portable_level.txt` — громкость станции в машине и пешком.
-- `vi_ultimate_radio.log` — лог для диагностики.
-- `vi_ultimate_radio_volume.txt` — сохранённая громкость приложения на случай аварийного выхода.
+- `vi_ultimate_radio.toml` — settings (edit manually or via F8 → Settings).
+- `vi_ultimate_radio_level.txt`, `vi_ultimate_radio_portable_level.txt` — station volume in a car and on foot.
+- `vi_ultimate_radio.log` — diagnostic log.
+- `vi_ultimate_radio_volume.txt` — saved app volume in case of a crash.
 
-## Конфигурация `vi_ultimate_radio.toml`
+## Configuration `vi_ultimate_radio.toml`
 
 ```toml
 source = "auto"                 # auto | yandex | spotify | edge | chrome | ... | aimp | wmp
 source_order = "yandex,spotify,edge,chrome,firefox,opera,brave,yandexbrowser,vivaldi,apple,deezer,tidal,vk,twitch,wmp,aimp,foobar,musicbee,vlc,mpc-hc,mpc-be,potplayer,winamp"
 station_name = "VI Ultimate Radio"
-gui_hotkey = "F8"               # клавиша меню (F3..F12)
-gui_pad = "LB+DPAD_UP"          # комбинация геймпада (OFF отключает)
+gui_hotkey = "F8"               # menu key (F3..F12)
+gui_pad = "LB+DPAD_UP"          # gamepad combo (OFF disables)
 autostart = true
-autostart_source = "yandex"     # что запускать при старте игры
-pause_on_start = true           # ставить на паузу то, что играло до входа в мир
-continuous_playback = false     # не ставить на паузу при уходе с нашей станции
-world_radios = false           # учитывать также радиоприёмники в мире
-controller_skip = true          # переключение треков с геймпада
-station_volume = true           # управление громкостью станции (Ctrl+Up/Down и LT/RT)
-album_art = false               # обложка трека вместо иконки станции на колесе
-volume_db = 0.0                 # общий уровень станции относительно станций игры, дБ (-20..10)
-normalize_local_files = true    # нормализация локальных файлов Spotify
-local_files_lufs = -14.0        # целевая громкость нормализации
+autostart_source = "yandex"     # app to launch when the game starts
+pause_on_start = true           # pause whatever was playing when the world loads
+continuous_playback = false     # do not pause when leaving our station
+world_radios = false            # also count radios out in the world
+controller_skip = true          # gamepad track skipping
+station_volume = true           # station volume controls (Ctrl+Up/Down and LT/RT)
+album_art = false               # track cover instead of the station icon on the wheel
+volume_db = 0.0                 # overall station level relative to game stations, dB (-20..10)
+normalize_local_files = true    # Spotify local file loudness normalization
+local_files_lufs = -14.0        # normalization target
 # custom_sources = "myplayer|My Player|myplayer.exe|myplayer"
 ```
 
-## Сборка
+## Building
 
-Нужны Rust 1.100.1 и линкер MinGW-w64 (`w64devkit`):
+Requires Rust 1.100.1 and the MinGW-w64 (`w64devkit`) linker:
 
 ```powershell
 rustup target add x86_64-pc-windows-gnu
@@ -107,9 +109,9 @@ cd asi
 cargo build --release --target x86_64-pc-windows-gnu
 ```
 
-Результат `asi/target/x86_64-pc-windows-gnu/release/vi_ultimate_radio.dll` переименовать в `vi_ultimate_radio.asi`. Тесты: `cargo test --release --lib --target x86_64-pc-windows-gnu`.
+Rename `asi/target/x86_64-pc-windows-gnu/release/vi_ultimate_radio.dll` to `vi_ultimate_radio.asi`. Tests: `cargo test --release --lib --target x86_64-pc-windows-gnu`.
 
-## Лицензия
+## License
 
-- **vzlslvt** — автор VI Ultimate Radio; MIT (`LICENSES/VI-Ultimate-Radio-MIT.txt`).
-- Проект использует открытый MIT-код **c4k3ss** (`LICENSE`) и идеи **MAARRIIK** (`LICENSES/VI-Yandex-Music-Radio-MIT.txt`); подробности — в [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- **vzlslvt** — author of VI Ultimate Radio; MIT (`LICENSES/VI-Ultimate-Radio-MIT.txt`).
+- The project uses open-source MIT code by **c4k3ss** (`LICENSE`) and ideas by **MAARRIIK** (`LICENSES/VI-Yandex-Music-Radio-MIT.txt`); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

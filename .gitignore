@@ -32,3 +32,5 @@ __pycache__/
 /build/
 /tmp/
 target/
+
+!/README.ru.md
