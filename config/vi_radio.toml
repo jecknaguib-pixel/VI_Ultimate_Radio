@@ -1,0 +1,44 @@
+# VI Radio by vzlslvt - one radio station for your media players.
+# Put this file next to vi_radio.asi in VISE's plugins folder.
+
+# Which player the station controls:
+#   auto  - follow the active player (playing sessions win over paused ones)
+#   Desktop: yandex, spotify, apple, deezer, tidal, vk, twitch
+#   Browser : edge, chrome, firefox, opera, brave, yandexbrowser, vivaldi
+#             (SoundCloud, YouTube Music, VK and any web player in that browser)
+#   Local   : wmp, aimp, foobar, musicbee, vlc, mpc-hc, mpc-be, potplayer, winamp
+source = "auto"
+
+# Auto mode priority (left to right). Missing ids are ignored; any other known
+# source follows in the built-in order.
+source_order = "yandex,spotify,edge,chrome,firefox,opera,brave,yandexbrowser,vivaldi,apple,deezer,tidal,vk,twitch,wmp,aimp,foobar,musicbee,vlc,mpc-hc,mpc-be,potplayer,winamp"
+
+# Station name on the radio wheel and in the menu.
+station_name = "VI Radio"
+
+# In-game menu hotkey (F8 by default; F10 is commonly used by other menus).
+gui_hotkey = "F8"
+# Gamepad combo for the same menu: e.g. LB+DPAD_UP, RB+DPAD_RIGHT, LS, RS, OFF.
+gui_pad = "LB+DPAD_UP"
+
+# Start the app in the background if it is not running when the game starts.
+autostart = true
+autostart_source = "yandex"
+
+# Station / playback behaviour (same meaning as before):
+pause_on_start = true
+continuous_playback = false
+world_radios = false
+controller_skip = true
+album_art = false
+
+# Output level of the station relative to the game's stations, in dB.
+volume_db = 0.0
+
+# Custom source example (uncomment and edit):
+#   id | label | exe names (comma separated) | SMTC app-id fragments (comma separated)
+# custom_sources = "myplayer|My Player|myplayer.exe|myplayer"
+
+# Spotify local files loudness normalization:
+normalize_local_files = true
+local_files_lufs = -14.0

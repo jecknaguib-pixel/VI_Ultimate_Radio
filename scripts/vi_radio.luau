@@ -1,0 +1,207 @@
+-- VI Radio by vzlslvt - in-game menu (VISE + ui_kit).
+-- Opens with F8 (or the gamepad combo from gui_pad in vi_radio.toml).
+-- The native vi_radio.asi publishes viradio:state and accepts viradio:cmd.
+
+local UI = require("ui_kit")
+
+local state = {
+    source = "",
+    label = "",
+    mode = "auto",
+    station = "VI Radio",
+    title = "",
+    artist = "",
+    status = "idle",
+    hotkey = "F8",
+    pad = "LB+DPAD_UP",
+    autostart = true,
+    pause_on_start = true,
+    sources = {},
+}
+
+local KEY_OPTIONS = { "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F5", "F4", "F3", "OFF" }
+local PAD_OPTIONS = { "LB+DPAD_UP", "LB+DPAD_DOWN", "LB+DPAD_LEFT", "LB+DPAD_RIGHT", "RB+DPAD_UP", "LS", "RS", "OFF" }
+local GROUP_TITLES = {
+    desktop = "Desktop apps",
+    browser = "Browsers (SoundCloud, YouTube Music, VK, any web player)",
+    local = "Local players (MP3 / FLAC / other files)",
+    custom = "Custom players (vi_radio.toml)",
+}
+
+local function send(payload: { [string]: any })
+    if type(vise) == "table" and type(vise.events) == "table" and type(vise.events.emit) == "function" then
+        pcall(vise.events.emit, "viradio:cmd", payload)
+    end
+end
+
+local function find_option(options: { string }, value: string): number
+    for i, v in ipairs(options) do
+        if v == value then return i end
+    end
+    return 1
+end
+
+local function now_line(): string
+    if state.title == nil or state.title == "" then
+        return state.label .. " (" .. state.status .. ")"
+    end
+    local artist = if state.artist ~= nil and state.artist ~= "" then " - " .. state.artist else ""
+    return state.title .. artist
+end
+
+local page: any = nil
+local sources_list: any = nil
+local settings_list: any = nil
+local help_list: any = nil
+
+local function build_sources_rows(): { any }
+    local rows: { any } = {}
+    table.insert(rows, UI.info("Author", "by vzlslvt  -  0.2.0-dev"))
+    table.insert(rows, UI.info(state.station or "VI Radio", now_line()))
+    table.insert(rows, UI.info("Source", state.label .. (state.mode == "auto" and "  [auto]" or "")))
+
+    table.insert(rows, UI.header("Transport"))
+    table.insert(rows, UI.action("Play", function() send({ cmd = "play" }) end))
+    table.insert(rows, UI.action("Pause", function() send({ cmd = "pause" }) end))
+    table.insert(rows, UI.action("Next track", function() send({ cmd = "next" }) end))
+    table.insert(rows, UI.action("Previous track", function() send({ cmd = "prev" }) end))
+    table.insert(rows, UI.action("Launch / open app", function() send({ cmd = "launch", source = state.source }) end))
+
+    table.insert(rows, UI.header("Source"))
+    table.insert(rows, UI.action("Auto - follow active player", function()
+        send({ cmd = "select", source = "auto" })
+    end, { desc = "Automatically pick the active player in Windows. Playing sessions win over paused ones." }))
+
+    local groups = { "desktop", "browser", "local", "custom" }
+    local by_group: { [string]: { any } } = { desktop = {}, browser = {}, local = {}, custom = {} }
+    for _, s in ipairs(state.sources or {}) do
+        local g = if by_group[s.group] ~= nil then s.group else "desktop"
+        table.insert(by_group[g], s)
+    end
+    for _, g in ipairs(groups) do
+        if #by_group[g] > 0 then
+            table.insert(rows, UI.header(GROUP_TITLES[g] or g))
+            for _, s in ipairs(by_group[g]) do
+                local mark = if s.current then "  *" else ""
+                local status = if s.running then "" else "  (not running)"
+                table.insert(rows, UI.action(s.label .. mark .. status, function()
+                    send({ cmd = "select", source = s.id })
+                end, { desc = "Use " .. s.label .. " for the VI Radio station." }))
+            end
+        end
+    end
+    return rows
+end
+
+local function build_settings_rows(): { any }
+    local rows: { any } = {}
+    table.insert(rows, UI.info("Author", "by vzlslvt  -  0.2.0-dev"))
+    table.insert(rows, UI.toggle("Autostart player", state.autostart, function(v)
+        send({ cmd = "set", key = "autostart", value = if v then "true" else "false" })
+    end, { desc = "Start the selected app minimized when the game starts, if it is not running." }))
+    table.insert(rows, UI.toggle("Pause on game start", state.pause_on_start, function(v)
+        send({ cmd = "set", key = "pause_on_start", value = if v then "true" else "false" })
+    end, { desc = "Pause a player that was already playing when the world loads." }))
+    table.insert(rows, UI.choice("Menu key", KEY_OPTIONS, find_option(KEY_OPTIONS, state.hotkey), function(text)
+        send({ cmd = "set", key = "gui_hotkey", value = text })
+    end))
+    table.insert(rows, UI.choice("Menu pad combo", PAD_OPTIONS, find_option(PAD_OPTIONS, state.pad), function(text)
+        send({ cmd = "set", key = "gui_pad", value = text })
+    end))
+    table.insert(rows, UI.info("Config file", "plugins/vi_radio.toml"))
+    return rows
+end
+
+local function build_help_rows(): { any }
+    local rows: { any } = {}
+    table.insert(rows, UI.info("VI Radio", "by vzlslvt"))
+    table.insert(rows, UI.header("How to choose"))
+    table.insert(rows, UI.info("Browser", "For SoundCloud, YouTube Music, VK or any web player choose the browser where it plays. The whole browser's audio is captured."))
+    table.insert(rows, UI.info("Local files", "Play MP3/FLAC in a desktop player that shows Windows media controls: Windows Media Player, AIMP, foobar2000, MusicBee, VLC, MPC-HC/BE, PotPlayer, Winamp. Pick that player here."))
+    table.insert(rows, UI.info("Auto", "Use Auto when you switch players often: VI Radio follows the playing media session."))
+    table.insert(rows, UI.info("Spotify local files", "Spotify local files get loudness normalization as streamed songs."))
+    table.insert(rows, UI.info("Custom player", "If your player is not listed, add custom_sources in vi_radio.toml: id|Label|exe.exe|smtc-id. It then appears in the Custom players group."))
+    table.insert(rows, UI.header("Keys"))
+    table.insert(rows, UI.info("Menu", state.hotkey .. " (keyboard), " .. state.pad .. " (gamepad)"))
+    table.insert(rows, UI.info("Menu", "On the radio wheel the station is called " .. (state.station or "VI Radio") .. "."))
+    return rows
+end
+
+local function rebuild()
+    if sources_list ~= nil then sources_list:set_rows(build_sources_rows()) end
+    if settings_list ~= nil then settings_list:set_rows(build_settings_rows()) end
+    if help_list ~= nil then help_list:set_rows(build_help_rows()) end
+end
+
+local function apply_state(payload: any)
+    if type(payload) ~= "table" then return end
+    if type(payload.source) == "string" then state.source = payload.source end
+    if type(payload.label) == "string" then state.label = payload.label end
+    if type(payload.mode) == "string" then state.mode = payload.mode end
+    if type(payload.station) == "string" then state.station = payload.station end
+    if type(payload.title) == "string" then state.title = payload.title end
+    if type(payload.artist) == "string" then state.artist = payload.artist end
+    if type(payload.status) == "string" then state.status = payload.status end
+    if type(payload.hotkey) == "string" and payload.hotkey ~= "" then state.hotkey = payload.hotkey end
+    if type(payload.pad) == "string" and payload.pad ~= "" then state.pad = payload.pad end
+    if type(payload.autostart) == "boolean" then state.autostart = payload.autostart end
+    if type(payload.pause_on_start) == "boolean" then state.pause_on_start = payload.pause_on_start end
+    if type(payload.sources) == "table" then state.sources = payload.sources end
+    if sources_list ~= nil and not UI.is_open(page) then rebuild() end
+end
+
+page = UI.page({ title = "VI Radio by vzlslvt", tabs = {} })
+sources_list = page:add_tab({ name = "Menu", rows = {} })
+settings_list = page:add_tab({ name = "Settings", rows = {} })
+help_list = page:add_tab({ name = "Help", rows = {} })
+rebuild()
+
+if type(vise) == "table" and type(vise.events) == "table" and type(vise.events.on) == "function" then
+    vise.events.on("viradio:state", apply_state)
+end
+send({ cmd = "emit" })
+
+local function pad_down(combo: string): boolean
+    if combo == nil or combo == "" or combo == "OFF" then return false end
+    if type(vise) ~= "table" or type(vise.input) ~= "table" or type(vise.input.pad_is_down) ~= "function" then
+        return false
+    end
+    for part in string.gmatch(combo, "[^+]+") do
+        local name = part:match("^%s*(.-)%s*$")
+        if name ~= "" then
+            local ok, down = pcall(vise.input.pad_is_down, name)
+            if not ok or down ~= true then return false end
+        end
+    end
+    return true
+end
+
+local function key_down(name: string): boolean
+    if name == nil or name == "" or name == "OFF" then return false end
+    if type(vise) ~= "table" or type(vise.input) ~= "table" or type(vise.input.is_down) ~= "function" then
+        return false
+    end
+    local ok, down = pcall(vise.input.is_down, name)
+    return ok and down == true
+end
+
+local prev_key, prev_pad = false, false
+local function toggle_menu()
+    if page == nil then return end
+    if UI.is_open(page) then
+        UI.toggle_open(page)
+    else
+        rebuild()
+        UI.toggle_open(page)
+    end
+end
+
+vise.on_tick(function(dt: number)
+    local k = key_down(state.hotkey)
+    local p = pad_down(state.pad)
+    if (k and not prev_key) or (p and not prev_pad) then
+        toggle_menu()
+    end
+    prev_key, prev_pad = k, p
+    UI.tick(dt)
+end)

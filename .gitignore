@@ -1,0 +1,34 @@
+# Allow-list: local dev notes, research scripts, builds and logs stay out of
+# the repository unless listed below.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/THIRD_PARTY_NOTICES.md
+!/LICENSE
+!/LICENSES/
+!/assets/
+!/config/
+!/scripts/
+!/release/
+
+!/asi/
+/asi/*
+
+!/asi/Cargo.toml
+!/asi/Cargo.lock
+!/asi/rust-toolchain.toml
+!/asi/src/
+
+/asi/target/
+*.asi
+*.dll
+*.exp
+*.lib
+*.pdb
+*.log
+__pycache__/
+*.pyc
+/build/
+/tmp/
+target/
