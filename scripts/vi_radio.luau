@@ -24,7 +24,7 @@ local PAD_OPTIONS = { "LB+DPAD_UP", "LB+DPAD_DOWN", "LB+DPAD_LEFT", "LB+DPAD_RIG
 local GROUP_TITLES = {
     desktop = "Desktop apps",
     browser = "Browsers (SoundCloud, YouTube Music, VK, any web player)",
-    local = "Local players (MP3 / FLAC / other files)",
+    ["local"] = "Local players (MP3 / FLAC / other files)",
     custom = "Custom players (vi_radio.toml)",
 }
 
@@ -73,7 +73,7 @@ local function build_sources_rows(): { any }
     end, { desc = "Automatically pick the active player in Windows. Playing sessions win over paused ones." }))
 
     local groups = { "desktop", "browser", "local", "custom" }
-    local by_group: { [string]: { any } } = { desktop = {}, browser = {}, local = {}, custom = {} }
+    local by_group: { [string]: { any } } = { desktop = {}, browser = {}, ["local"] = {}, custom = {} }
     for _, s in ipairs(state.sources or {}) do
         local g = if by_group[s.group] ~= nil then s.group else "desktop"
         table.insert(by_group[g], s)

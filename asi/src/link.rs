@@ -437,16 +437,66 @@ impl Link {
         let mut picked: Option<Session> = None;
         if requested.eq_ignore_ascii_case("auto") {
             let order = crate::source::auto_order();
-            'pick: for playing_wanted in [true, false] {
-                for def in &order {
+            // 1) an actively playing registered session wins, by source_order
+            'pick_playing: for def in &order {
+                for i in 0..n {
+                    let s = sessions.GetAt(i)?;
+                    if !crate::source::session_matches(&s, def.id) { continue; }
+                    let playing = s.GetPlaybackInfo().ok().and_then(|p| p.PlaybackStatus().ok()).map(|st| st == Status::Playing).unwrap_or(false);
+                    if playing {
+                        crate::source::set_current(def.id);
+                        picked = Some(s);
+                        break 'pick_playing;
+                    }
+                }
+            }
+            // 2) no playing session: prefer the configured / autostart source, even paused
+            if picked.is_none() {
+                let pref = crate::source::preferred_source();
+                if let Some(d) = crate::source::find(&pref) {
                     for i in 0..n {
                         let s = sessions.GetAt(i)?;
-                        if !crate::source::session_matches(&s, def.id) { continue; }
-                        let playing = s.GetPlaybackInfo().ok().and_then(|p| p.PlaybackStatus().ok()).map(|st| st == Status::Playing).unwrap_or(false);
-                        if playing == playing_wanted {
+                        if crate::source::session_matches(&s, d.id) {
+                            crate::source::set_current(d.id);
+                            picked = Some(s);
+                            break;
+                        }
+                    }
+                    // preferred app is running but has no media session yet: bring it up once
+                    // (focus window, press K, return focus) and wait for its session instead of
+                    // silently switching to some paused player.
+                    if picked.is_none() && crate::source::is_running(d.id) {
+                        crate::source::set_current(d.id);
+                        let _ = crate::source::poke_source(d.id);
+                        std::thread::sleep(Duration::from_millis(350));
+                        if let Ok(mgr2) = Manager::RequestAsync().and_then(|op| op.join()) {
+                            if let Ok(sessions2) = mgr2.GetSessions() {
+                                let n2 = sessions2.Size().unwrap_or(0);
+                                for i in 0..n2 {
+                                    if let Ok(s) = sessions2.GetAt(i) {
+                                        if crate::source::session_matches(&s, d.id) { picked = Some(s); break; }
+                                    }
+                                }
+                            }
+                        }
+                        if picked.is_none() {
+                            self.state(format!("ours={want} radio_on={on} source={} waiting for session", d.id));
+                            crate::ui_update("", "", "waiting for app");
+                            crate::vise_bridge::emit_state_if_changed("", "", "waiting for app");
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            // 3) fallback: any registered paused session, by source_order
+            if picked.is_none() {
+                'pick_paused: for def in &order {
+                    for i in 0..n {
+                        let s = sessions.GetAt(i)?;
+                        if crate::source::session_matches(&s, def.id) {
                             crate::source::set_current(def.id);
                             picked = Some(s);
-                            break 'pick;
+                            break 'pick_paused;
                         }
                     }
                 }

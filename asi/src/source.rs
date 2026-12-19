@@ -574,8 +574,12 @@ pub fn ensure_autostart() {
     if is_running(&id) { return; }
     match find_exe(&id) {
         Some(exe) => {
-            if launch_minimized(&exe) { crate::log(&format!("autostart: {id} was not running; launched minimized")); }
-            else { crate::log(&format!("autostart: could not launch {id} ({exe})")); }
+            if launch_minimized(&exe) {
+                crate::log(&format!("autostart: {id} was not running; launched minimized"));
+                tame_launched(&id, 6000);
+            } else {
+                crate::log(&format!("autostart: could not launch {id} ({exe})"));
+            }
         }
         None => {
             if id == "yandex" { crate::log("autostart: Yandex Music executable not found"); }
@@ -615,6 +619,177 @@ pub fn json_escape(s: &str) -> String {
         }
     }
     out
+}
+
+// ---- window focus / launch helpers (autostart and first-session poke) ----
+
+fn source_pids_for(id: &str) -> Vec<u32> {
+    let Some(d) = find(id) else { return Vec::new() };
+    let names: Vec<String> = d.exes.iter().map(|e| e.to_lowercase()).collect();
+    process_snapshot().into_iter().filter(|(_, _, n)| names.iter().any(|e| e == n)).map(|(pid, _, _)| pid).collect()
+}
+
+fn top_windows_for_pids(pids: &[u32]) -> Vec<isize> {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    struct Found { pids: Vec<u32>, out: Vec<isize> }
+    unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> BOOL {
+        let f = &mut *(lp as *mut Found);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, &mut pid);
+        if !f.pids.contains(&pid) { return 1; }
+        if !GetWindow(h, GW_OWNER).is_null() { return 1; }
+        if GetWindowTextLengthW(h) <= 0 { return 1; }
+        let mut cls = [0u16; 64];
+        let n = GetClassNameW(h, cls.as_mut_ptr(), cls.len() as i32).max(0) as usize;
+        let class = String::from_utf16_lossy(&cls[..n.min(cls.len())]);
+        if class == "Chrome_WidgetWin_1" || IsWindowVisible(h) != 0 {
+            f.out.push(h as isize);
+        }
+        1
+    }
+    let mut f = Found { pids: pids.to_vec(), out: Vec::new() };
+    if f.pids.is_empty() { return Vec::new(); }
+    unsafe { EnumWindows(Some(each), &mut f as *mut Found as LPARAM); }
+    f.out
+}
+
+fn source_windows(id: &str) -> Vec<isize> {
+    top_windows_for_pids(&source_pids_for(id))
+}
+
+/// The largest visible top-level window of this process (the game window).
+pub fn game_window() -> Option<isize> {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    struct Found { pid: u32, best: isize, area: i64 }
+    unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> BOOL {
+        let f = &mut *(lp as *mut Found);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, &mut pid);
+        if pid != f.pid || IsWindowVisible(h) == 0 || !GetWindow(h, GW_OWNER).is_null() { return 1; }
+        let mut rc: RECT = std::mem::zeroed();
+        if GetWindowRect(h, &mut rc) == 0 { return 1; }
+        let area = (rc.right - rc.left).max(0) as i64 * (rc.bottom - rc.top).max(0) as i64;
+        if area > f.area { f.area = area; f.best = h as isize; }
+        1
+    }
+    let mut f = Found { pid: std::process::id(), best: 0, area: -1 };
+    unsafe { EnumWindows(Some(each), &mut f as *mut Found as LPARAM); }
+    if f.best != 0 { Some(f.best) } else { None }
+}
+
+fn set_foreground(h: isize) -> bool {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_KEYUP, VK_MENU};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    if h == 0 { return false; }
+    unsafe {
+        let hw = h as HWND;
+        if IsWindow(hw) == 0 { return false; }
+        if IsIconic(hw) != 0 { ShowWindow(hw, SW_RESTORE); std::thread::sleep(std::time::Duration::from_millis(60)); }
+        if IsWindowVisible(hw) == 0 { ShowWindow(hw, SW_SHOW); std::thread::sleep(std::time::Duration::from_millis(60)); }
+        SetForegroundWindow(hw);
+        std::thread::sleep(std::time::Duration::from_millis(90));
+        if GetForegroundWindow() == hw { return true; }
+        keybd_event(VK_MENU as u8, 0, 0, 0);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        SetForegroundWindow(hw);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        keybd_event(VK_MENU as u8, 0, KEYEVENTF_KEYUP, 0);
+        std::thread::sleep(std::time::Duration::from_millis(90));
+        GetForegroundWindow() == hw
+    }
+}
+
+pub fn restore_game_focus() -> bool {
+    match game_window() { Some(g) => set_foreground(g), None => false }
+}
+
+/// Press the app's play/pause hotkey (K, scancode 0x25) once, bringing its
+/// window up briefly and returning focus to the game. Used only when the
+/// preferred source is running but has not published a media session yet.
+pub fn poke_source(id: &str) -> bool {
+    static LAST_POKE: LazyLock<Mutex<Option<(String, std::time::Instant)>>> = LazyLock::new(|| Mutex::new(None));
+    {
+        let Ok(mut last) = LAST_POKE.lock() else { return false };
+        if let Some((prev, at)) = last.as_ref() {
+            if prev == id && at.elapsed() < std::time::Duration::from_secs(4) { return false; }
+        }
+        *last = Some((id.to_string(), std::time::Instant::now()));
+    }
+    let pids = source_pids_for(id);
+    if pids.is_empty() { return false; }
+    let wins = top_windows_for_pids(&pids);
+    let Some(&win) = wins.first() else { return false };
+    let game = game_window();
+    if !set_foreground(win) { restore_game_focus(); return false; }
+    std::thread::sleep(std::time::Duration::from_millis(280));
+    let fg = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    let mut fgpid = 0u32;
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(fg, &mut fgpid); }
+    if !pids.contains(&fgpid) { restore_game_focus(); return false; }
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+    unsafe {
+        let mut inputs: [INPUT; 2] = std::mem::zeroed();
+        inputs[0].r#type = INPUT_KEYBOARD;
+        inputs[0].Anonymous.ki.wVk = 0;
+        inputs[0].Anonymous.ki.wScan = 0x25; // PC scancode of K
+        inputs[0].Anonymous.ki.dwFlags = KEYEVENTF_SCANCODE;
+        inputs[1] = inputs[0];
+        inputs[1].Anonymous.ki.dwFlags = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP;
+        SendInput(2, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(160));
+    if let Some(g) = game { set_foreground(g); } else { restore_game_focus(); }
+    crate::log(&format!("autostart: pressed K in {id} to start its media session"));
+    true
+}
+
+/// Source that should lead the auto mode: autostart_source, else the
+/// configured source, else Yandex Music.
+pub fn preferred_source() -> String {
+    if let Some(v) = config_value("autostart_source") { return v; }
+    let mode = config_value("source").unwrap_or_else(|| "auto".to_string());
+    if !mode.eq_ignore_ascii_case("auto") { return mode; }
+    "yandex".to_string()
+}
+
+/// After launching a player, keep it minimized and give focus back to the
+/// game if the freshly started Electron/win32 app took it.
+fn tame_launched(id: &str, wait_ms: u64) {
+    let id = id.to_string();
+    std::thread::spawn(move || {
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(wait_ms);
+        let mut saw = false;
+        while std::time::Instant::now() < end {
+            let pids = source_pids_for(&id);
+            if !pids.is_empty() {
+                let wins = top_windows_for_pids(&pids);
+                for &w in &wins {
+                    saw = true;
+                    unsafe {
+                        if IsWindowVisible(w as HWND) != 0 && IsIconic(w as HWND) == 0 {
+                            ShowWindow(w as HWND, SW_MINIMIZE);
+                        }
+                    }
+                }
+                let fg = unsafe { GetForegroundWindow() };
+                let mut fgpid = 0u32;
+                if !fg.is_null() {
+                    unsafe { GetWindowThreadProcessId(fg, &mut fgpid); }
+                    if pids.contains(&fgpid) { restore_game_focus(); }
+                }
+                if saw {
+                    // keep watching a little longer: Electron often steals focus a second time
+                    // after its first window appears
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    });
 }
 
 #[cfg(test)]
