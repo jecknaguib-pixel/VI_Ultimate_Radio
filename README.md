@@ -32,7 +32,7 @@ Station volume starts at 100% for both car and on foot; the two levels are saved
 | Station volume | **Ctrl + ↑ / Ctrl + ↓** — tap: 5% step; hold 0.5 s: smooth sweep (0–100 in 2.5 s) | Hold the radio wheel open (D-pad Left; in a car also Q / CapsLock, on foot ←) + **LT / RT** — same tap / hold mechanics |
 | Next / previous track on the radio wheel | — | Hold **D-pad Left** + **B / X** (XInput) or **Circle / Square** (DualSense, DualShock 4) |
 
-Changing the volume briefly shows a small game-style volume bar at the bottom of the screen.
+Changing the volume briefly shows a thin, fully rounded volume bar under the radio track-name panel.
 
 The **F8** menu has three tabs:
 
@@ -48,7 +48,7 @@ Built-in sources (use the ID in `source` / `source_order` or `custom_sources`, o
 - **Browsers:** Microsoft Edge (`edge`), Google Chrome (`chrome`), Firefox (`firefox`), Opera (`opera`), Brave (`brave`), Yandex Browser (`yandexbrowser`), Vivaldi (`vivaldi`). Any web player works through its browser: SoundCloud, YouTube Music, VK and others.
 - **Local players:** Windows Media Player (`wmp`), AIMP (`aimp`), foobar2000 (`foobar`), MusicBee (`musicbee`), VLC (`vlc`), MPC-HC (`mpc-hc`), MPC-BE (`mpc-be`), PotPlayer (`potplayer`), Winamp (`winamp`). MP3, FLAC and other formats the player exposes to Windows media controls (SMTC).
 
-Pick a source manually or use `source = "auto"` (priority comes from `source_order`). If your player is not listed, add it in `vi_ultimate_radio.toml`:
+Pick a source manually or use `source = "auto"` (priority comes from `source_order`). A source picked in the **F8** menu is saved to `source` in `vi_ultimate_radio.toml` and used on the next launches; if that desktop app or local player is not running when the game starts, it is launched automatically, just like Yandex Music. Browsers are never auto-launched. Choosing **Auto** returns to automatic selection (its preferred source is `autostart_source`). If your player is not listed, add it in `vi_ultimate_radio.toml`:
 
 ```toml
 # id | label | exe names (comma separated) | SMTC app-id fragments (comma separated)
@@ -62,7 +62,7 @@ Separate several custom sources with `;`. The player then appears in the **Custo
 - The mod loads into the game process as a VISE ASI plugin; game files are not modified.
 - The selected player's audio is captured with Windows process loopback, the app itself is muted while on air, and its volume is restored when you exit the game (a guard handles crashes).
 - Captured audio goes through the game's radio path: the game's radio volume, distance falloff and station effects apply. On top of that, the station has its own 0–100% volume, separately for car and on foot.
-- **Autostart** opens the selected app when the game starts if it is not running; nothing plays during loading. Playback starts when the station is first used, and the app volume is lowered and its ramp is allowed to finish before playback so there is no loud start. If the app has no media session yet, the mod asks it to start playback with the standard Windows media-play message (no synthetic key presses). Focus returns to the game.
+- **Autostart** opens the selected app when the game starts if it is not running (desktop apps and local players; browsers are never auto-launched); nothing plays during loading. Playback starts when the station is first used, and the app volume is lowered and its ramp is allowed to finish before playback so there is no loud start. If a freshly started app has no media session yet, the mod briefly focuses its main window, sends the play/pause key once, lowers its audio as soon as it appears and returns focus to the game; the key is never repeated while an existing session only flickers between tracks.
 - While the game keeps playing the station at any receiver — including a car left nearby — the audio keeps running; it resumes if the car becomes audible again.
 - **Switching sources** in F8 pauses the previous player first, then restores its volume, and only then starts the new source.
 - Commands go directly to the selected Windows SMTC session instead of global media keys.
@@ -71,7 +71,7 @@ Separate several custom sources with `;`. The player then appears in the **Custo
 
 - A browser is captured as a whole: audio from other tabs of the same browser goes on air too. For SoundCloud / YouTube Music, use a browser playing only the player you need.
 - Local files work through a player that publishes a Windows media session. Loudness normalization for local files and the UI Automation artist list are Spotify-only; other players provide metadata from the media session and their audio is played as is.
-- If a player has not exposed a Windows media session and does not react to the standard media-play message, start playback in that app once; the mod never sends keyboard shortcuts to players.
+- If a player has not exposed a Windows media session and does not react to the one-time play key, start playback in that app once.
 
 ## Files next to the DLL
 
@@ -83,13 +83,13 @@ Separate several custom sources with `;`. The player then appears in the **Custo
 ## Configuration `vi_ultimate_radio.toml`
 
 ```toml
-source = "auto"                 # auto | yandex | spotify | edge | chrome | ... | aimp | wmp
+source = "auto"                 # auto | yandex | spotify | edge | chrome | ... | aimp | wmp (F8 saves your pick here)
 source_order = "yandex,spotify,edge,chrome,firefox,opera,brave,yandexbrowser,vivaldi,apple,deezer,tidal,vk,twitch,wmp,aimp,foobar,musicbee,vlc,mpc-hc,mpc-be,potplayer,winamp"
 station_name = "VZLSLVT RADIO"
 gui_hotkey = "F8"               # menu key (F3..F12)
 gui_pad = "LB+DPAD_UP"          # gamepad combo (OFF disables)
-autostart = true
-autostart_source = "yandex"     # app to launch when the game starts
+autostart = true                # start the selected app at game start; browsers are never auto-launched
+autostart_source = "yandex"     # preferred source when source = "auto"
 pause_on_start = true           # pause whatever was playing when the world loads
 continuous_playback = false     # do not pause when leaving our station
 world_radios = true             # keep playing at any receiver the game plays the station at (car nearby, world radio, headphones)

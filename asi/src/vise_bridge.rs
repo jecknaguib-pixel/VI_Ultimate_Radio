@@ -205,11 +205,14 @@ fn handle_command(payload: &str) {
     match cmd.as_str() {
         "select" => {
             if src.eq_ignore_ascii_case("auto") {
+                let saved = crate::source::set_config("source", "auto");
                 crate::source::set_override(None);
-                crate::log("menu: source = auto");
-            } else if crate::source::find(&src).is_some() {
-                crate::source::set_override(Some(&src));
-                crate::log(&format!("menu: source = {src}"));
+                crate::log(&format!("menu: source = auto (saved={saved})"));
+            } else if let Some(d) = crate::source::find(&src) {
+                let id = d.id.to_string();
+                let saved = crate::source::set_config("source", &id);
+                crate::source::set_override(Some(&id));
+                crate::log(&format!("menu: source = {id} (saved={saved})"));
             }
         }
         "launch" => {

@@ -518,6 +518,16 @@ pub fn find_exe(id: &str) -> Option<String> {
             candidates.push(r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe".to_string());
         }
         "mpc-hc" => candidates.push(r"C:\Program Files\MPC-HC\mpc-hc64.exe".to_string()),
+        "mpc-be" => {
+            candidates.push(r"C:\Program Files\MPC-BE x64\mpc-be64.exe".to_string());
+            candidates.push(r"C:\Program Files\MPC-BE\mpc-be64.exe".to_string());
+            candidates.push(r"C:\Program Files (x86)\MPC-BE\mpc-be.exe".to_string());
+        }
+        "vk" => {
+            candidates.push(format!("{}\\Programs\\VK Music\\VK Music.exe", local_app_data()));
+            candidates.push(format!("{}\\Programs\\VK Music\\vkmusic.exe", local_app_data()));
+        }
+        "twitch" => candidates.push(format!("{}\\Programs\\Twitch\\Twitch.exe", local_app_data())),
         "potplayer" => candidates.push(r"C:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe".to_string()),
         "winamp" => candidates.push(r"C:\Program Files (x86)\Winamp\winamp.exe".to_string()),
         "wmp" => {
@@ -569,10 +579,20 @@ fn launch_app(exe: &str) -> bool {
 /// Start the source application minimized if configured and not running.
 pub fn ensure_autostart() {
     if !config_bool("autostart", true) { return; }
-    let id = config_value("autostart_source").unwrap_or_else(|| {
-        let s = config_value("source").unwrap_or_else(|| "auto".to_string());
-        if s.eq_ignore_ascii_case("auto") { "yandex".to_string() } else { s }
-    });
+    let mode = config_value("source").unwrap_or_else(|| "auto".to_string());
+    let id = if !mode.eq_ignore_ascii_case("auto") && find(&mode).is_some() {
+        find(&mode).map(|d| d.id.to_string()).unwrap_or(mode)
+    } else if let Some(d) = config_value("autostart_source").and_then(|p| find(&p)) {
+        d.id.to_string()
+    } else {
+        "yandex".to_string()
+    };
+    if let Some(d) = find(&id) {
+        if d.group == "browser" {
+            crate::log(&format!("autostart: {id} is a browser; not launching it"));
+            return;
+        }
+    }
     if is_running(&id) { return; }
     match find_exe(&id) {
         Some(exe) => {
@@ -760,12 +780,16 @@ pub fn poke_source(id: &str) -> bool {
     true
 }
 
-/// Source that should lead the auto mode: autostart_source, else the
-/// configured source, else Yandex Music.
+/// Source that should lead the auto mode: the configured explicit source,
+/// else `autostart_source`, else Yandex Music.
 pub fn preferred_source() -> String {
-    if let Some(v) = config_value("autostart_source") { return v; }
     let mode = config_value("source").unwrap_or_else(|| "auto".to_string());
-    if !mode.eq_ignore_ascii_case("auto") { return mode; }
+    if !mode.eq_ignore_ascii_case("auto") {
+        if let Some(d) = find(&mode) { return d.id.to_string(); }
+    }
+    if let Some(d) = config_value("autostart_source").and_then(|p| find(&p)) {
+        return d.id.to_string();
+    }
     "yandex".to_string()
 }
 

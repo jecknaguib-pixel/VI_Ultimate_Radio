@@ -7,6 +7,7 @@
 #   Browser : edge, chrome, firefox, opera, brave, yandexbrowser, vivaldi
 #             (SoundCloud, YouTube Music, VK and any web player in that browser)
 #   Local   : wmp, aimp, foobar, musicbee, vlc, mpc-hc, mpc-be, potplayer, winamp
+# Choosing a source in the F8 menu saves it here for future launches.
 source = "auto"
 
 # Auto mode priority (left to right). Missing ids are ignored; any other known
@@ -21,7 +22,9 @@ gui_hotkey = "F8"
 # Gamepad combo for the same menu: e.g. LB+DPAD_UP, RB+DPAD_RIGHT, LS, RS, OFF.
 gui_pad = "LB+DPAD_UP"
 
-# Start the app in the background if it is not running when the game starts.
+# Start the selected app at game start if it is not running (desktop apps and local
+# players; browsers are never auto-launched). With source = "auto", autostart_source
+# is the preferred/default source.
 autostart = true
 autostart_source = "yandex"
 
