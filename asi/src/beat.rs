@@ -127,7 +127,7 @@ pub fn start() {
     STOP.store(false, Ordering::SeqCst);
     DEAD.store(false, Ordering::SeqCst);
     CAPTURE_READY.store(false, Ordering::SeqCst);
-    match std::thread::Builder::new().name("vi_radio beat".into()).spawn(run) {
+    match std::thread::Builder::new().name("vi_ultimate_radio beat".into()).spawn(run) {
         Ok(h) => { *t = Some(h); log("beat: thread started"); }
         Err(e) => log(&format!("beat: thread spawn failed: {e}")),
     }
@@ -463,7 +463,7 @@ impl VolumeWatch {
         let s = stop.clone();
         let id = NEXT_WATCH.fetch_add(1, Ordering::SeqCst).wrapping_add(1).max(1);
         give_gain(id);
-        let thread = match std::thread::Builder::new().name("vi_radio session volume".into()).spawn(move || watch_session(guid, id, &s)) {
+        let thread = match std::thread::Builder::new().name("vi_ultimate_radio session volume".into()).spawn(move || watch_session(guid, id, &s)) {
             Ok(h) => Some(h),
             Err(e) => {
                 log(&format!("beat: no thread for the capture session's volume ({e}); with the game below 100% in Windows' \
@@ -1588,7 +1588,7 @@ mod layout_probe {
     /// Mixer bug probe 2 (rc.3), with the user's hands: which of this process's two sessions does the volume mixer's
     /// slider move? Keeps an output stream (silence) and a capture of Spotify in its own session running for MIXER_S
     /// seconds (default 90) and prints both sessions' volumes whenever one changes. Move this test's entry
-    /// (vi_radio-....exe) in the Windows volume mixer meanwhile; both go back to 1.0 at the end.
+    /// (vi_ultimate_radio-....exe) in the Windows volume mixer meanwhile; both go back to 1.0 at the end.
     /// `cargo test --release capture_session_mixer -- --ignored --nocapture`
     #[test]
     #[ignore]

@@ -1,4 +1,4 @@
-//! Readable-memory checks and hex dumps into vi_radio.log (icon.rs uses them); with the `dev` feature also research
+//! Readable-memory checks and hex dumps into vi_ultimate_radio.log (icon.rs uses them); with the `dev` feature also research
 //! exports, called from tools/inject.py `call`: read-only dumps. Nothing here writes game
 //! memory; the only game code it runs is the asset-registry lookup (image+0x4f66960: u64 key -> slot address or 0).
 use crate::game::*;

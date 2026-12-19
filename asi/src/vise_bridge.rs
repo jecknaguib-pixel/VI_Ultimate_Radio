@@ -1,10 +1,10 @@
-//! VISE event bridge: the in-game Luau menu (scripts/vi_radio.luau) reads
+//! VISE event bridge: the in-game Luau menu (scripts/vi_ultimate_radio.luau) reads
 //! state and sends commands through VISE's host event bus.
 //!
 //! The DLL exports `vise_plugin_init` (VISE ABI 1.8, events from 1.3), stores
 //! the host table's `subscribe_event` / `emit_event` pointers and subscribes
 //! to `viradio:cmd`. If loaded by a plain ASI loader (no VISE), the functions
-//! stay dormant and the radio keeps its defaults from vi_radio.toml.
+//! stay dormant and the radio keeps its defaults from vi_ultimate_radio.toml.
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -56,7 +56,7 @@ static SUB_HANDLE: Mutex<Option<Handle>> = Mutex::new(None);
 static LAST_STATE: LazyLock<Mutex<(String, Instant)>> = LazyLock::new(|| Mutex::new((String::new(), Instant::now() - Duration::from_secs(99))));
 static PENDING: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
-const NAME: &[u8] = b"vi_radio";
+const NAME: &[u8] = b"vi_ultimate_radio";
 const VERSION: &[u8] = b"0.2.0";
 const AUTHOR: &[u8] = b"vzlslvt";
 const EVT_CMD: &[u8] = b"viradio:cmd";
@@ -266,7 +266,7 @@ pub fn state_json(title: &str, artist: &str, status: &str) -> String {
     sources.push(']');
     let mode = crate::source::requested_mode();
     format!(
-        "{{\"author\":\"vzlslvt\",\"version\":\"0.2.0-dev\",\"source\":\"{}\",\"label\":\"{}\",\"mode\":\"{}\",\"station\":\"{}\",\"title\":\"{}\",\"artist\":\"{}\",\"status\":\"{}\",\"hotkey\":\"{}\",\"pad\":\"{}\",\"autostart\":{},\"pause_on_start\":{},\"vol_car\":{},\"vol_portable\":{},\"in_car\":{},\"volume\":{},\"sources\":{}}}",
+        "{{\"author\":\"vzlslvt\",\"version\":\"0.2.0\",\"source\":\"{}\",\"label\":\"{}\",\"mode\":\"{}\",\"station\":\"{}\",\"title\":\"{}\",\"artist\":\"{}\",\"status\":\"{}\",\"hotkey\":\"{}\",\"pad\":\"{}\",\"autostart\":{},\"pause_on_start\":{},\"vol_car\":{},\"vol_portable\":{},\"in_car\":{},\"volume\":{},\"sources\":{}}}",
         cur.id,
         crate::source::json_escape(cur.label),
         crate::source::json_escape(&mode),

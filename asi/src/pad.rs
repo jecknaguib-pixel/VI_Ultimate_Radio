@@ -4,7 +4,7 @@
 //! DualSense or DualShock 4). Read straight from the controller, only while the game window is in front: through
 //! XInput (as larp reads it), or, for those two, which are not XInput devices and which vodka reads over HID,
 //! from their HID reports (hidpad.rs). link.rs acts on a press only while the game plays our station.
-//! `controller_skip = false` in vi_radio.toml turns the skip off.
+//! `controller_skip = false` in vi_ultimate_radio.toml turns the skip off.
 //!
 //! Station volume (`station_volume = true`, default): Ctrl+Up / Ctrl+Down change the current context's level by 5%
 //! (hold to repeat); LT/RT change it by 10% while the radio wheel is held open (controller d-pad left, or the
@@ -82,7 +82,7 @@ pub fn start(skip_on: bool, volume_on: bool) {
     SKIP_ENABLED.store(skip_on, Ordering::SeqCst);
     VOLUME_ENABLED.store(volume_on, Ordering::SeqCst);
     STOP.store(false, Ordering::SeqCst);
-    match std::thread::Builder::new().name("vi_radio pad".into()).spawn(run) {
+    match std::thread::Builder::new().name("vi_ultimate_radio pad".into()).spawn(run) {
         Ok(h) => { *t = Some(h); }
         Err(e) => log(&format!("pad: thread spawn failed: {e}")),
     }

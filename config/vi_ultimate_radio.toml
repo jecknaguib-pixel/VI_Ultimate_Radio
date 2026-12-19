@@ -1,5 +1,5 @@
-# VI Radio by vzlslvt - one radio station for your media players.
-# Put this file next to vi_radio.asi in VISE's plugins folder.
+# VI Ultimate Radio by vzlslvt - one radio station for your media players.
+# Put this file next to vi_ultimate_radio.asi in VISE's plugins folder.
 
 # Which player the station controls:
 #   auto  - follow the active player (playing sessions win over paused ones)
@@ -14,7 +14,7 @@ source = "auto"
 source_order = "yandex,spotify,edge,chrome,firefox,opera,brave,yandexbrowser,vivaldi,apple,deezer,tidal,vk,twitch,wmp,aimp,foobar,musicbee,vlc,mpc-hc,mpc-be,potplayer,winamp"
 
 # Station name on the radio wheel and in the menu.
-station_name = "VI Radio"
+station_name = "VI Ultimate Radio"
 
 # In-game menu hotkey (F8 by default; F10 is commonly used by other menus).
 gui_hotkey = "F8"

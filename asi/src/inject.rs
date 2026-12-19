@@ -115,7 +115,7 @@ pub static SPINS_LOST: AtomicU64 = AtomicU64::new(0);
 pub static GATED: AtomicU64 = AtomicU64::new(0);
 
 /// Diagnostics for "louder for half a second, mid-song" (2026-12-12): more than one wave player of our station in one
-/// mixer tick. Each gets the same block, so the copies add up (in step: +6 dB for two at one level); vi_radio.log had
+/// mixer tick. Each gets the same block, so the copies add up (in step: +6 dB for two at one level); vi_ultimate_radio.log had
 /// 0.05-0.43 s of such ticks every minute or two. Logged per episode (a run of such ticks, see take_overlap): its length,
 /// the players' song headroom (different = the carrier's song changing, the same = another radio of the station) and
 /// the game's own peak in each before our block went in. Counted per tick by the tick's builder (close_tick).
@@ -489,7 +489,7 @@ pub unsafe fn teardown() {
         HITS.load(Ordering::Relaxed), BLOCKS.load(Ordering::Relaxed), UNDERRUNS.load(Ordering::Relaxed), SKIPS.load(Ordering::Relaxed)));
 }
 
-/// vi_radio.toml volume_db (link.rs): the output gain, in dB. Only what the game plays (build) changes; the capture, its
+/// vi_ultimate_radio.toml volume_db (link.rs): the output gain, in dB. Only what the game plays (build) changes; the capture, its
 /// loudness measurements and the peak gate stay before it.
 pub fn set_volume_db(db: f32) { GAIN.store(10f32.powf(db / 20.0).to_bits(), Ordering::SeqCst); }
 
@@ -513,7 +513,7 @@ pub fn stats() -> String {
 
 // ---- Spotify's own output (runs on the link thread; COM initialized there) ----
 
-fn vol_file() -> std::path::PathBuf { crate::our_dir().join("vi_radio_volume.txt") }
+fn vol_file() -> std::path::PathBuf { crate::our_dir().join("vi_ultimate_radio_volume.txt") }
 
 pub(crate) fn source_pids(id: &str) -> Vec<u32> {
     use windows_sys::Win32::Foundation::CloseHandle;
@@ -766,7 +766,7 @@ impl FileLock {
     fn take() -> Option<FileLock> {
         use windows_sys::Win32::Foundation::{CloseHandle, WAIT_ABANDONED, WAIT_OBJECT_0};
         use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
-        let name: Vec<u16> = "Local\\vi_radio_volume_file".encode_utf16().chain(Some(0)).collect();
+        let name: Vec<u16> = "Local\\vi_ultimate_radio_volume_file".encode_utf16().chain(Some(0)).collect();
         unsafe {
             let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
             if h.is_null() { return None; }
@@ -934,7 +934,7 @@ pub unsafe extern "system" fn vi_guard(_hwnd: usize, _hinst: usize, cmd: *const 
     if cmd.is_null() { return; }
     let line = std::ffi::CStr::from_ptr(cmd as *const std::ffi::c_char).to_string_lossy().into_owned();
     let Ok(pid) = line.trim().parse::<u32>() else { return };
-    let name: Vec<u16> = format!("Local\\vi_radio_guard_{pid}").encode_utf16().chain(Some(0)).collect();
+    let name: Vec<u16> = format!("Local\\vi_ultimate_radio_guard_{pid}").encode_utf16().chain(Some(0)).collect();
     let m = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
     if m.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
         if !m.is_null() { CloseHandle(m); }

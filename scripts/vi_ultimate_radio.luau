@@ -1,6 +1,6 @@
--- VI Radio by vzlslvt - in-game menu (VISE + ui_kit).
--- Opens with F8 (or the gamepad combo from gui_pad in vi_radio.toml).
--- The native vi_radio.asi publishes viradio:state and accepts viradio:cmd.
+-- VI Ultimate Radio by vzlslvt - in-game menu (VISE + ui_kit).
+-- Opens with F8 (or the gamepad combo from gui_pad in vi_ultimate_radio.toml).
+-- The native vi_ultimate_radio.asi publishes viradio:state and accepts viradio:cmd.
 
 local UI = require("ui_kit")
 
@@ -8,7 +8,7 @@ local state = {
     source = "",
     label = "",
     mode = "auto",
-    station = "VI Radio",
+    station = "VI Ultimate Radio",
     title = "",
     artist = "",
     status = "idle",
@@ -29,7 +29,7 @@ local GROUP_TITLES = {
     desktop = "Desktop apps",
     browser = "Browsers (SoundCloud, YouTube Music, VK, any web player)",
     ["local"] = "Local players (MP3 / FLAC / other files)",
-    custom = "Custom players (vi_radio.toml)",
+    custom = "Custom players (vi_ultimate_radio.toml)",
 }
 
 local function send(payload: { [string]: any })
@@ -65,8 +65,8 @@ local help_list: any = nil
 
 local function build_sources_rows(): { any }
     local rows: { any } = {}
-    table.insert(rows, UI.info("Author", "by vzlslvt  -  0.2.0-dev"))
-    table.insert(rows, UI.info(state.station or "VI Radio", state.status or "idle"))
+    table.insert(rows, UI.info("Author", "by vzlslvt  -  0.2.0"))
+    table.insert(rows, UI.info(state.station or "VI Ultimate Radio", state.status or "idle"))
     table.insert(rows, UI.info("Source", (state.label or "not selected") .. (state.mode == "auto" and "  [auto]" or "")))
     table.insert(rows, UI.info("Volume", tostring(state.volume or 100) .. "%" .. (state.in_car and "  [car]" or "  [on foot]")))
     table.insert(rows, UI.action("Now playing", nil, { desc = now_line() }))
@@ -97,7 +97,7 @@ local function build_sources_rows(): { any }
                 local status = if s.running then "" else "  (not running)"
                 table.insert(rows, UI.action(s.label .. mark .. status, function()
                     send({ cmd = "select", source = s.id })
-                end, { desc = "Use " .. s.label .. " for the VI Radio station." }))
+                end, { desc = "Use " .. s.label .. " for the VI Ultimate Radio station." }))
             end
         end
     end
@@ -106,7 +106,7 @@ end
 
 local function build_settings_rows(): { any }
     local rows: { any } = {}
-    table.insert(rows, UI.info("Author", "by vzlslvt  -  0.2.0-dev"))
+    table.insert(rows, UI.info("Author", "by vzlslvt  -  0.2.0"))
     table.insert(rows, UI.toggle("Autostart player", state.autostart, function(v)
         send({ cmd = "set", key = "autostart", value = if v then "true" else "false" })
     end, { desc = "Start the selected app when the game starts, if it is not running. Playback begins only on first use." }))
@@ -128,29 +128,29 @@ local function build_settings_rows(): { any }
         desc = "Station volume outside a vehicle. Also Ctrl+Up / Ctrl+Down (5%), or hold the radio wheel and press LT / RT (10%)." }, function(v)
         send({ cmd = "volume", car = false, value = tostring(math.floor(v)) })
     end))
-    table.insert(rows, UI.info("Config file", "plugins/vi_radio.toml"))
+    table.insert(rows, UI.info("Config file", "plugins/vi_ultimate_radio.toml"))
     return rows
 end
 
 local function build_help_rows(): { any }
     local rows: { any } = {}
     table.insert(rows, UI.header("About"))
-    table.insert(rows, help_topic("VI Radio - by vzlslvt",
-        "One station on the radio wheel for every player on the PC.\n\nVersion 0.2.0-dev."))
+    table.insert(rows, help_topic("VI Ultimate Radio - by vzlslvt",
+        "One station on the radio wheel for every player on the PC.\n\nVersion 0.2.0."))
     table.insert(rows, UI.header("How to choose"))
     table.insert(rows, help_topic("Browsers",
         "For SoundCloud, YouTube Music, VK or any web player, choose the browser where it plays. The whole browser's audio is captured."))
     table.insert(rows, help_topic("Local players",
         "Play MP3 / FLAC files in a desktop player that shows Windows media controls: Windows Media Player, AIMP, foobar2000, MusicBee, VLC, MPC-HC, MPC-BE, PotPlayer or Winamp. Pick that player here."))
     table.insert(rows, help_topic("Auto",
-        "Use Auto when you switch players often: VI Radio follows the playing media session."))
+        "Use Auto when you switch players often: VI Ultimate Radio follows the playing media session."))
     table.insert(rows, help_topic("Spotify local files",
         "Spotify local files get the same loudness normalization as streamed songs."))
     table.insert(rows, help_topic("Custom player",
-        "If your player is not listed, add custom_sources in vi_radio.toml: id|Label|exe.exe|smtc-id. It then appears in the Custom players group."))
+        "If your player is not listed, add custom_sources in vi_ultimate_radio.toml: id|Label|exe.exe|smtc-id. It then appears in the Custom players group."))
     table.insert(rows, UI.header("Controls"))
     table.insert(rows, help_topic("Menu",
-        "Press " .. state.hotkey .. " on the keyboard, or " .. state.pad .. " on the gamepad, to open this menu.\n\nOn the radio wheel the station is called " .. (state.station or "VI Radio") .. "."))
+        "Press " .. state.hotkey .. " on the keyboard, or " .. state.pad .. " on the gamepad, to open this menu.\n\nOn the radio wheel the station is called " .. (state.station or "VI Ultimate Radio") .. "."))
     table.insert(rows, help_topic("Switching sources",
         "When you pick another source, the previous player is paused first, then the new one starts and is captured immediately."))
     table.insert(rows, UI.header("Volume"))
@@ -189,7 +189,7 @@ local function apply_state(payload: any)
     if sources_list ~= nil and not UI.is_open(page) then rebuild() end
 end
 
-page = UI.page({ title = "VI Radio", tabs = {} })
+page = UI.page({ title = "VI Ultimate Radio", tabs = {} })
 sources_list = page:add_tab({ name = "Menu", rows = {} })
 settings_list = page:add_tab({ name = "Settings", rows = {} })
 help_list = page:add_tab({ name = "Help", rows = {} })

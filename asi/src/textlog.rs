@@ -5,7 +5,7 @@
 //! numbered period starts and every key is logged once again, so a key the game asked for long before (a place name
 //! the map showed earlier) still shows up next to the moment it is asked for again. On the game's
 //! thread record() never blocks and never faults: game memory is copied with ReadProcessMemory, and a line that
-//! cannot be queued at once is dropped (counted). The radio's own start-up thread writes the queue to vi_radio.log
+//! cannot be queued at once is dropped (counted). The radio's own start-up thread writes the queue to vi_ultimate_radio.log
 //! (drain(), from its loop in lib.rs), so no thread of ours outlives an unload.
 //! On from the start in dev builds; exports vi_textlog_on / vi_textlog_off switch it.
 use crate::log;

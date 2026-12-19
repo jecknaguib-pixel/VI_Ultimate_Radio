@@ -1,7 +1,7 @@
-//! vi_radio: in-process VI (Xbox build 1.0.2.1 on a PC runtime) unified radio station: station clone + wheel row +
+//! vi_ultimate_radio: in-process VI (Xbox build 1.0.2.1 on a PC runtime) unified radio station: station clone + wheel row +
 //! name + music detour (setup.rs), custom wheel icon or album cover (icon.rs, art.rs), song text (songs.rs), Spotify link
 //! (link.rs), in-car dancing (dance.rs), Spotify's audio through the game (inject.rs).
-//! A plain DLL: vi_radio.asi for any .asi loader (larp's Larp\mods\, VISE's plugins\, ViceASI), vi_radio.dll in
+//! A plain DLL: vi_ultimate_radio.asi for any .asi loader (larp's Larp\mods\, VISE's plugins\, ViceASI), vi_ultimate_radio.dll in
 //! Larp\mods\ as before, or into a running game by tools/inject.py load. It finds the game by its code, not by what the
 //! runtime calls it, and at start-up waits (reads only) until the game has everything it patches.
 #![allow(clippy::missing_safety_doc)]
@@ -61,14 +61,14 @@ fn nap(secs: u64) -> bool {
 }
 static IMAGE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static mut OUR_MODULE: HMODULE = std::ptr::null_mut();
-/// This copy owns the game patches (named mutex per process: a second vi_radio.dll, e.g. inject.py load next to the
+/// This copy owns the game patches (named mutex per process: a second vi_ultimate_radio.dll, e.g. inject.py load next to the
 /// Larp\mods copy, stays idle and must not tear anything down on unload)
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static mut INSTANCE: HANDLE = std::ptr::null_mut();
 
-/// Log file next to the DLL: vi_radio.log (append).
+/// Log file next to the DLL: vi_ultimate_radio.log (append).
 pub fn log(msg: &str) {
-    let path = our_dir().join("vi_radio.log");
+    let path = our_dir().join("vi_ultimate_radio.log");
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let _ = writeln!(f, "{:>6} {}", t % 100000, msg);
@@ -262,13 +262,13 @@ unsafe extern "system" fn main_thread(_: *mut core::ffi::c_void) -> u32 {
 }
 
 fn start_up() -> u32 { unsafe {
-    log(&format!("vi_radio loaded from {}", our_dir().display()));
-    log("VI Radio by vzlslvt (v0.2.0-dev)");
+    log(&format!("vi_ultimate_radio loaded from {}", our_dir().display()));
+    log("VI Ultimate Radio by vzlslvt (v0.2.0)");
     // one active copy per game process
-    let name: Vec<u16> = format!("Local\\vi_radio_{}", std::process::id()).encode_utf16().chain(Some(0)).collect();
+    let name: Vec<u16> = format!("Local\\vi_ultimate_radio_{}", std::process::id()).encode_utf16().chain(Some(0)).collect();
     let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
     if h.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
-        log("another vi_radio.dll is already active in this game; this copy stays idle");
+        log("another vi_ultimate_radio.dll is already active in this game; this copy stays idle");
         if !h.is_null() { CloseHandle(h); }
         RUNNING.store(false, Ordering::SeqCst);
         return 1;
@@ -358,7 +358,7 @@ fn start_up() -> u32 { unsafe {
     let state = format!("{{\"pid\": {}, \"image\": {}, \"R\": {}, \"clone\": {}, \"label\": {}, \"title\": {}, \"artist\": {}, \"gen\": {}, \"link\": \"dll\"}}
 ",
                         std::process::id(), base, r, clone, clone + setup::NAME_OFF, tbuf, abuf, sgen);
-    let _ = std::fs::write(our_dir().join("vi_radio_state.json"), state);
+    let _ = std::fs::write(our_dir().join("vi_ultimate_radio_state.json"), state);
     log(&format!("step 2 done: clone {clone:#x}, state file written"));
     // step 5: the Spotify link (play/pause by station, song text, dance gate), in-process. Also without the song text:
     // before v0.3.2-rc.4 a failed songs::install (another mod's hook in the way, issues #8/#10) left the station silent

@@ -4,13 +4,13 @@
 //! A local file is turned down to the target, never up (inject.rs build() ramps the gain, RAMP_DB_PER_S), by its
 //! loudness (ITU-R BS.1770-4 integrated loudness: K-weighting, 400 ms blocks every 100 ms, gated at -70 LUFS and
 //! -10 LU). That is measured from the file itself before it plays (files.rs: Spotify's index of its local files, decoded
-//! on a background thread), kept per song in vi_radio_loudness.txt next to the DLL. A song that has no file measurement
+//! on a background thread), kept per song in vi_ultimate_radio_loudness.txt next to the DLL. A song that has no file measurement
 //! (its file can't be read, or it is still being measured) is measured while it plays, from the capture: the gain starts
 //! at what the local files measured so far need (their median) and follows the measurement; kept too (as "live"), so
 //! the next time it starts at its own. Streamed songs are measured too, for the log, and never changed.
 //!
 //! Which songs are local files is link.rs's call (Spotify's media session and its now-playing bar). Settings
-//! (vi_radio.toml): `normalize_local_files = false` leaves them alone; `local_files_lufs` is the target (-14; Spotify's
+//! (vi_ultimate_radio.toml): `normalize_local_files = false` leaves them alone; `local_files_lufs` is the target (-14; Spotify's
 //! "Loud" is -11, "Quiet" -19). With Spotify's own normalization off (audio.normalize_v2=false in its prefs) nothing is
 //! normalized, so local files are left alone too.
 use crate::log;
@@ -222,7 +222,7 @@ pub struct Loud {
 impl Loud {
     /// `on`: normalize_local_files; `target`: local_files_lufs.
     pub fn new(on: bool, target: f64) -> Self {
-        let path = crate::our_dir().join("vi_radio_loudness.txt");
+        let path = crate::our_dir().join("vi_ultimate_radio_loudness.txt");
         let kept = std::fs::read_to_string(&path).map(|t| parse(&t)).unwrap_or_default();
         let mut on = on;
         if !on {
@@ -337,7 +337,7 @@ fn median(v: impl Iterator<Item = f64>) -> Option<f64> {
     Some(v[v.len() / 2])
 }
 
-/// vi_radio_loudness.txt: "LUFS<tab>seconds<tab>file|live<tab>title<tab>artist<tab>album" per line; '#' lines and bad
+/// vi_ultimate_radio_loudness.txt: "LUFS<tab>seconds<tab>file|live<tab>title<tab>artist<tab>album" per line; '#' lines and bad
 /// lines skipped.
 fn parse(t: &str) -> HashMap<String, Kept> {
     let mut m = HashMap::new();
@@ -357,7 +357,7 @@ fn parse(t: &str) -> HashMap<String, Kept> {
 fn render(m: &HashMap<String, Kept>) -> String {
     let mut v: Vec<_> = m.iter().collect();
     v.sort_by(|a, b| a.0.cmp(b.0));
-    let mut out = String::from("# vi_radio: loudness of Spotify local files (LUFS, seconds measured, measured from the file \
+    let mut out = String::from("# vi_ultimate_radio: loudness of Spotify local files (LUFS, seconds measured, measured from the file \
                                 or while it played, title, artist, album). Delete a line (or the file) to measure again.\n");
     for (k, e) in v {
         out.push_str(&format!("{:.2}\t{:.1}\t{}\t{k}\n", e.lufs, e.secs, if e.file { "file" } else { "live" }));
@@ -471,7 +471,7 @@ mod tests {
 
     #[test]
     fn file_beats_live() {
-        let path = std::env::temp_dir().join(format!("vi_radio_loudness_test2_{}.txt", std::process::id()));
+        let path = std::env::temp_dir().join(format!("vi_ultimate_radio_loudness_test2_{}.txt", std::process::id()));
         let mut l = Loud { kept: HashMap::new(), path: path.clone(), on: true, target: -14.0, cur: "x".into(),
                            title: String::new(), known: None };
         l.file_measured(vec![("x".into(), -8.0, 180.0)]);
@@ -483,7 +483,7 @@ mod tests {
 
     #[test]
     fn transitions_and_finish() {
-        let path = std::env::temp_dir().join(format!("vi_radio_loudness_test_{}.txt", std::process::id()));
+        let path = std::env::temp_dir().join(format!("vi_ultimate_radio_loudness_test_{}.txt", std::process::id()));
         let mut l = Loud { kept: HashMap::new(), path: path.clone(), on: true, target: -14.0, cur: String::new(),
                            title: String::new(), known: None };
         { let mut st = state(); st.on = true; st.target = -14.0; }

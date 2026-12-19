@@ -1,10 +1,10 @@
-//! Media sources for VI Radio: one station, many players.
+//! Media sources for VI Ultimate Radio: one station, many players.
 //!
 //! A source is a media app (Yandex Music, Spotify, browser players such as
 //! YouTube Music or SoundCloud, and a few desktop services). Each source lists
 //! the executable names whose process tree carries its audio and the
 //! SourceAppUserModelId fragments of its Windows media session. The link
-//! thread picks the active source from `vi_radio.toml` (or from the in-game
+//! thread picks the active source from `vi_ultimate_radio.toml` (or from the in-game
 //! menu), then link/beat/inject use the selected source for commands, audio
 //! capture and session volume.
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -129,7 +129,7 @@ static CURRENT: AtomicUsize = AtomicUsize::new(0);
 static OVERRIDE: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
 static CONFIG: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
 
-/// Built-in sources plus `custom_sources` from vi_radio.toml. Custom entries
+/// Built-in sources plus `custom_sources` from vi_ultimate_radio.toml. Custom entries
 /// are parsed in `init()` after the config is loaded; calling `all_sources`
 /// before init returns only the built-in table (and never caches an empty one).
 static CUSTOM: LazyLock<Mutex<Vec<&'static SourceDef>>> = LazyLock::new(|| Mutex::new(Vec::new()));
@@ -166,7 +166,7 @@ fn parse_custom_sources(cfg: &str) -> Vec<&'static SourceDef> {
     out
 }
 
-/// `key = value` from vi_radio.toml: comments and surrounding whitespace
+/// `key = value` from vi_ultimate_radio.toml: comments and surrounding whitespace
 /// dropped, one pair of surrounding quotes removed. None if absent.
 pub fn config_value(key: &str) -> Option<String> {
     let cfg = CONFIG.lock().ok()?.clone();
@@ -202,11 +202,11 @@ pub fn config_num(key: &str) -> Option<f64> {
 pub fn station_name() -> String {
     config_value("station_name")
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "VI Radio".to_string())
+        .unwrap_or_else(|| "VI Ultimate Radio".to_string())
 }
 
 pub fn init() {
-    let text = std::fs::read_to_string(crate::our_dir().join("vi_radio.toml")).unwrap_or_default();
+    let text = std::fs::read_to_string(crate::our_dir().join("vi_ultimate_radio.toml")).unwrap_or_default();
     if let Ok(mut c) = CONFIG.lock() { *c = text.clone(); }
     let custom = parse_custom_sources(&text);
     if let Ok(mut c) = CUSTOM.lock() { *c = custom; }
@@ -368,12 +368,12 @@ fn format_config_line(key: &str, value: &str) -> String {
     }
 }
 
-/// Replace (or append) one `key = value` line in vi_radio.toml and update the
+/// Replace (or append) one `key = value` line in vi_ultimate_radio.toml and update the
 /// in-memory config, so the menu can change settings without a restart.
 pub fn set_config(key: &str, value: &str) -> bool {
     if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') { return false; }
     let clean: String = value.chars().filter(|c| *c != '\n' && *c != '\r').collect();
-    let path = crate::our_dir().join("vi_radio.toml");
+    let path = crate::our_dir().join("vi_ultimate_radio.toml");
     let old = std::fs::read_to_string(&path).unwrap_or_default();
     let mut out = String::new();
     let mut wrote = false;
@@ -801,10 +801,10 @@ mod tests {
 
     #[test]
     fn config_reads_values_and_comments() {
-        let t = "# c\nsource = \"auto\"\nautostart = true\npause_on_start=false # x\nstation_name = 'VI Radio'\n";
+        let t = "# c\nsource = \"auto\"\nautostart = true\npause_on_start=false # x\nstation_name = 'VI Ultimate Radio'\n";
         assert_eq!(value_in(t, "source").as_deref(), Some("auto"));
         assert_eq!(value_in(t, "pause_on_start").as_deref(), Some("false"));
-        assert_eq!(value_in(t, "station_name").as_deref(), Some("VI Radio"));
+        assert_eq!(value_in(t, "station_name").as_deref(), Some("VI Ultimate Radio"));
     }
 
     #[test]

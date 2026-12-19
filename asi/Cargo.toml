@@ -1,10 +1,10 @@
 [package]
-name = "vi_radio"
+name = "vi_ultimate_radio"
 version = "0.2.0"
 edition = "2021"
-description = "VI Radio by vzlslvt: one radio station for Yandex Music, Spotify, browser players, local media players and other apps in VI's radio wheel, played through the game's own audio"
+description = "VI Ultimate Radio by vzlslvt: one radio station for Yandex Music, Spotify, browser players, local media players and other apps in the 6/VI radio wheel, played through the game's own audio"
 license = "MIT"
-repository = "https://github.com/jecknaguib-pixel/vi-radio"
+repository = "https://github.com/jecknaguib-pixel/VI_Ultimate_Radio"
 authors = ["vzlslvt"]
 
 [features]

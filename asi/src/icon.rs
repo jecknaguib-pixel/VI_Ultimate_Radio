@@ -542,7 +542,7 @@ mod tests {
 
     #[test]
     fn embedded_icon_and_optional_overrides() {
-        let dir = std::env::temp_dir().join(format!("vi-radio-icon-{}-{}", std::process::id(),
+        let dir = std::env::temp_dir().join(format!("vi-ultimate-radio-icon-{}-{}", std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir(&dir).unwrap();
         struct Cleanup(std::path::PathBuf);
@@ -551,12 +551,12 @@ mod tests {
         let path = dir.join("icon_rgba.bin");
         let built_in = load_pixels(&path).expect("missing override uses embedded PNG on a fresh thread");
         assert_eq!(built_in.len(), PIXELS);
-        // SHA-256 of assets/icon.png's decoded RGBA pixels (VI Radio sunset icon).
+        // SHA-256 of assets/icon.png's decoded RGBA pixels (VI Ultimate Radio sunset icon).
         use sha2::{Digest, Sha256};
         assert_eq!(format!("{:x}", Sha256::digest(&built_in)),
             "886e1e04b50fd799b967686306ab2333c5b7b9b0e798d0cf09b6e8de6a61a170",
-            "embedded decoder must preserve the VI Radio icon byte for byte");
-        assert!(built_in.iter().skip(3).step_by(4).all(|&a| a == 255), "VI Radio icon is fully opaque");
+            "embedded decoder must preserve the VI Ultimate Radio icon byte for byte");
+        assert!(built_in.iter().skip(3).step_by(4).all(|&a| a == 255), "VI Ultimate Radio icon is fully opaque");
         let custom = vec![37; PIXELS];
         std::fs::write(&path, &custom).unwrap();
         assert_eq!(load_pixels(&path).unwrap(), custom, "valid custom icon wins unchanged");
