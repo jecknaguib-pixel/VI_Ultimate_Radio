@@ -183,13 +183,15 @@ fn run() {
     l.continuous = toml_bool(&toml, "continuous_playback").unwrap_or(false);
     if l.continuous { log(&format!("link: continuous_playback = true: once the station has played, {} plays on (unheard) while you are away from it", crate::source::label())); }
     let skip_on = toml_bool(&toml, "controller_skip").unwrap_or(true);
+    let key_skip_on = toml_bool(&toml, "keyboard_skip").unwrap_or(true);
     let vol_on = toml_bool(&toml, "station_volume").unwrap_or(true);
-    if skip_on || vol_on {
-        crate::pad::start(skip_on, vol_on);
+    if skip_on || key_skip_on || vol_on {
+        crate::pad::start(skip_on, vol_on, key_skip_on);
         if !skip_on { log("link: controller_skip = false: no skipping from the controller"); }
+        if !key_skip_on { log("link: keyboard_skip = false: no Ctrl+Right / Ctrl+Left track skipping"); }
         if !vol_on { log("link: station_volume = false: no station volume hotkeys"); }
     } else {
-        log("link: controller_skip = false and station_volume = false: pad thread not started");
+        log("link: controller_skip = false, keyboard_skip = false and station_volume = false: pad thread not started");
     }
     let world = toml_bool(&toml, "world_radios").unwrap_or(true);
     WORLD_RADIOS.store(world, Ordering::Relaxed);

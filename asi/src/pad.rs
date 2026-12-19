@@ -1,10 +1,11 @@
-//! Controller skip + station volume hotkeys.
+//! Controller / keyboard skip + station volume hotkeys.
 //!
 //! Skip: hold d-pad left (the radio wheel) and press B for the next song, X to go back (Circle and Square on a
-//! DualSense or DualShock 4). Read straight from the controller, only while the game window is in front: through
-//! XInput (as larp reads it), or, for those two, which are not XInput devices and which vodka reads over HID,
-//! from their HID reports (hidpad.rs). link.rs acts on a press only while the game plays our station.
-//! `controller_skip = false` in vi_ultimate_radio.toml turns the skip off.
+//! DualSense or DualShock 4); on the keyboard Ctrl+Right is next and Ctrl+Left is previous. Read straight from the
+//! controller, only while the game window is in front: through XInput (as larp reads it), or, for those two, which
+//! are not XInput devices and which vodka reads over HID, from their HID reports (hidpad.rs). link.rs acts on a
+//! press only while the game plays our station. `controller_skip = false` / `keyboard_skip = false` in
+//! vi_ultimate_radio.toml turn the respective skip off.
 //!
 //! Station volume (`station_volume = true`, default): Ctrl+Up / Ctrl+Down (any time in the game) and LT/RT (while
 //! the radio wheel is held open: controller d-pad left, or the keyboard wheel hold keys Q / CapsLock in a car, Left
@@ -23,7 +24,7 @@ use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Threading::WaitForSingleObject;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CAPITAL, VK_CONTROL, VK_DOWN, VK_LEFT, VK_Q, VK_UP,
+    GetAsyncKeyState, VK_CAPITAL, VK_CONTROL, VK_DOWN, VK_LEFT, VK_Q, VK_RIGHT, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
@@ -58,6 +59,7 @@ pub(crate) struct Sample { pub buttons: u16, pub lt: u8, pub rt: u8 }
 
 static STOP: AtomicBool = AtomicBool::new(false);
 static SKIP_ENABLED: AtomicBool = AtomicBool::new(true);
+static KEYBOARD_SKIP_ENABLED: AtomicBool = AtomicBool::new(true);
 static VOLUME_ENABLED: AtomicBool = AtomicBool::new(true);
 static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 static PRESSES: Mutex<Vec<(Instant, Skip)>> = Mutex::new(Vec::new());
@@ -81,11 +83,12 @@ pub fn fresh(t: Instant) -> bool { t.elapsed() < FRESH }
 /// A press is waiting (link.rs then ticks at once).
 pub fn pending() -> bool { presses().iter().any(|(t, _)| fresh(*t)) }
 
-pub fn start(skip_on: bool, volume_on: bool) {
+pub fn start(skip_on: bool, volume_on: bool, keyboard_skip_on: bool) {
     let mut t = match THREAD.lock() { Ok(t) => t, Err(_) => return };
     // an unload has begun (vi_link_stop): nothing new starts (checked under the lock stop() takes)
     if t.is_some() || crate::QUIT.load(Ordering::SeqCst) { return; }
     SKIP_ENABLED.store(skip_on, Ordering::SeqCst);
+    KEYBOARD_SKIP_ENABLED.store(keyboard_skip_on, Ordering::SeqCst);
     VOLUME_ENABLED.store(volume_on, Ordering::SeqCst);
     STOP.store(false, Ordering::SeqCst);
     match std::thread::Builder::new().name("vi_ultimate_radio pad".into()).spawn(run) {
@@ -148,13 +151,24 @@ fn skips(last: u16, now: u16) -> impl Iterator<Item = Skip> {
 }
 
 /// Queues the skips a new reading asks for (only while the game window is in front).
-fn note(last: u16, now: u16, front: bool) {
-    if !front || !SKIP_ENABLED.load(Ordering::Relaxed) { return; }
+fn note_enabled(last: u16, now: u16, front: bool, enabled: bool) {
+    if !front || !enabled { return; }
     let new: Vec<Skip> = skips(last, now).collect();
     if new.is_empty() { return; }
     let mut p = presses();
     p.retain(|(t, _)| t.elapsed() < FRESH); // none taken (the link thread gone): no pile-up
     p.extend(new.into_iter().map(|s| (Instant::now(), s)));
+}
+
+fn note(last: u16, now: u16, front: bool) {
+    note_enabled(last, now, front, SKIP_ENABLED.load(Ordering::Relaxed));
+}
+
+/// Ctrl+Right / Ctrl+Left mapped onto the gamepad skip chord (d-pad left + B / X), so the same edge detection
+/// skips once per press and never repeats while the chord is held.
+fn keyboard_chord(ctrl: bool, right: bool, left: bool) -> u16 {
+    if !ctrl { return 0; }
+    DPAD_LEFT | if right { B } else { 0 } | if left { X } else { 0 }
 }
 
 /// Trigger + keyboard state for station volume; polls one reading per pad thread loop.
@@ -299,6 +313,9 @@ fn run() {
                    None => log("pad: XInput not found (a DualSense or DualShock 4 is still read over HID)") }
         log("pad: a DualSense or DualShock 4: hold d-pad left and press Circle = next song, Square = previous");
     }
+    if KEYBOARD_SKIP_ENABLED.load(Ordering::Relaxed) {
+        log("pad: Ctrl+Right / Ctrl+Left = next / previous track");
+    }
     if VOLUME_ENABLED.load(Ordering::Relaxed) {
         log("volume: Ctrl+Up / Ctrl+Down = station volume (tap 5%; hold 0.5 s then smooth, 0-100 in 2.5 s)");
         log("volume: hold the radio wheel (d-pad left; Q/CapsLock in a car, Left on foot) + LT/RT = station volume (tap 5%, hold to sweep)");
@@ -312,11 +329,19 @@ fn run() {
     let mut hid_err = String::new();
     let mut next_scan = Instant::now();
     let mut vol = VolumeKeys::default();
+    let mut key_last: u16 = 0;
     while !STOP.load(Ordering::SeqCst) {
         let now = Instant::now();
         let scan = now >= next_scan;
         if scan { next_scan = now + SCAN; }
         let front = game_in_front();
+        if KEYBOARD_SKIP_ENABLED.load(Ordering::Relaxed) {
+            let keys = keyboard_chord(key_down(VK_CONTROL), key_down(VK_RIGHT), key_down(VK_LEFT));
+            if keys != key_last {
+                note_enabled(key_last, keys, front, true);
+                key_last = keys;
+            }
+        }
         let mut cur = Sample::default();
         let mut baseline = false;
         if let Some((_, get)) = xi {
@@ -396,5 +421,16 @@ mod tests {
         assert_eq!(v(DPAD_LEFT | X, DPAD_LEFT | X), vec![]);           // held: once, not every poll
         assert_eq!(v(X, DPAD_LEFT | X), vec![]);                       // X first, then the wheel: not a new press
         assert_eq!(v(DPAD_LEFT, DPAD_LEFT | X | B), vec![Skip::Next, Skip::Previous]);
+    }
+
+    #[test]
+    fn keyboard_ctrl_right_and_left_skip_once_per_press() {
+        let k = |ctrl, right, left| keyboard_chord(ctrl, right, left);
+        assert_eq!(skips(0, k(false, true, false)).count(), 0);                // Right alone: the game's
+        assert_eq!(skips(0, k(true, true, false)).collect::<Vec<_>>(), vec![Skip::Next]);
+        assert_eq!(skips(0, k(true, false, true)).collect::<Vec<_>>(), vec![Skip::Previous]);
+        assert_eq!(skips(k(true, true, false), k(true, true, false)).count(), 0); // held: once, not every poll
+        assert_eq!(skips(k(true, true, false), k(true, true, true)).collect::<Vec<_>>(), vec![Skip::Previous]);
+        assert_eq!(skips(k(true, true, false), k(true, false, false)).count(), 0); // release: no repeat
     }
 }

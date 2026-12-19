@@ -1,10 +1,19 @@
-# VI Ultimate Radio
+<p align="center">
+  <img src="assets/banner.png" alt="VI Ultimate Radio — by vzlslvt" width="100%">
+</p>
 
-**by vzlslvt**
+<p align="center">
+  <a href="README.md">English</a> · <b>Русский</b>
+</p>
 
-[English](README.md)
+<p align="center">
+  <a href="https://github.com/jecknaguib-pixel/VI_Ultimate_Radio/releases/latest"><img src="https://img.shields.io/github/v/release/jecknaguib-pixel/VI_Ultimate_Radio?style=for-the-badge&label=release&color=ff4fb0" alt="Последний релиз"></a>
+  <img src="https://img.shields.io/badge/6%20%2F%20VI-1.0.2.1-ffb45e?style=for-the-badge" alt="6 / VI сборка 1.0.2.1">
+  <img src="https://img.shields.io/badge/platform-Windows%20x64-27a9ff?style=for-the-badge" alt="Windows x64">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/jecknaguib-pixel/VI_Ultimate_Radio?style=for-the-badge&color=8b5cf6" alt="Лицензия MIT"></a>
+</p>
 
-Одна станция на радио в **6 / VI** для Яндекс Музыки, Spotify, Apple Music, Deezer, Tidal, VK Музыки, Twitch, Microsoft Edge, Google Chrome, Firefox, Opera, Brave, Яндекс Браузера, Vivaldi, Windows Media Player, AIMP, foobar2000, MusicBee, VLC, MPC-HC, MPC-BE, PotPlayer, Winamp и своих источников через `custom_sources` — всё через одну станцию на колесе радио.
+Одна станция на радио в **6 / VI** для Яндекс Музыки, Spotify, Apple Music, Deezer, Tidal, VK Музыки, Twitch, Microsoft Edge, Google Chrome, Firefox, Opera, Brave, Яндекс Браузера, Vivaldi, Windows Media Player, AIMP, foobar2000, MusicBee, VLC, MPC-HC, MPC-BE, PotPlayer, Winamp и своих источников через `custom_sources` — всё через одну станцию на колесе радио. Автор — **vzlslvt**.
 
 ## Требования
 
@@ -30,7 +39,7 @@
 | --- | --- | --- |
 | Меню VI Ultimate Radio | **F8** (`gui_hotkey`) | **LB + D-pad вверх** (`gui_pad`) |
 | Громкость станции | **Ctrl + ↑ / Ctrl + ↓** — нажатие: шаг 5%; удержание 0.5 с: плавное изменение (0–100 за 2.5 с) | Удерживать меню радио (D-pad влево; в машине также Q / CapsLock, пешком ←) + **LT / RT** — та же механика нажатия/удержания |
-| Следующий / предыдущий трек в меню радио | — | Удерживать **D-pad влево** + **B / X** (XInput) или **Circle / Square** (DualSense, DualShock 4) |
+| Следующий / предыдущий трек | **Ctrl + → / Ctrl + ←** (пока играет станция) | Удерживать **D-pad влево** + **B / X** (XInput) или **Circle / Square** (DualSense, DualShock 4) |
 
 При изменении громкости под панелью названия трека ненадолго появляется тонкая полностью закруглённая полоска индикатора.
 
@@ -93,7 +102,8 @@ autostart_source = "yandex"     # предпочтительный источн�
 pause_on_start = true           # ставить на паузу то, что играло до входа в мир
 continuous_playback = false     # не ставить на паузу при уходе с нашей станции
 world_radios = true            # играть на любом приёмнике, где игра проигрывает станцию (машина рядом, радио в мире, наушники)
-controller_skip = true          # переключение треков с геймпада
+controller_skip = true          # переключение треков с геймпада (удерживать меню радио + B / X)
+keyboard_skip = true            # переключение треков с клавиатуры (Ctrl+Right / Ctrl+Left)
 station_volume = true           # управление громкостью станции (Ctrl+Up/Down и LT/RT)
 album_art = false               # обложка трека вместо иконки станции на колесе
 volume_db = 0.0                 # общий уровень станции относительно станций игры, дБ (-20..10)

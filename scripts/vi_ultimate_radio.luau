@@ -110,7 +110,7 @@ local function build_settings_rows(): { any }
     table.insert(rows, UI.info("Author", "by vzlslvt  -  0.2.2"))
     table.insert(rows, UI.toggle("Autostart player", state.autostart, function(v)
         send({ cmd = "set", key = "autostart", value = if v then "true" else "false" })
-    end, { desc = "Start the selected app when the game starts, if it is not running. Playback begins only on first use." }))
+    end, { desc = "Start the selected app when the game starts, if it is not running. Desktop apps and local players are launched; browsers are never auto-launched. Playback begins only on first use." }))
     table.insert(rows, UI.toggle("Pause on game start", state.pause_on_start, function(v)
         send({ cmd = "set", key = "pause_on_start", value = if v then "true" else "false" })
     end, { desc = "Pause a player that was already playing when the world loads." }))
@@ -152,11 +152,13 @@ local function build_help_rows(): { any }
     table.insert(rows, UI.header("Controls"))
     table.insert(rows, help_topic("Menu",
         "Press " .. state.hotkey .. " on the keyboard, or " .. state.pad .. " on the gamepad, to open this menu.\n\nOn the radio wheel the station is called " .. (state.station or "VI Ultimate Radio") .. "."))
+    table.insert(rows, help_topic("Track skip",
+        "Next / previous track: Ctrl+Right / Ctrl+Left on the keyboard, or hold the radio wheel (d-pad left) and press B / X on a gamepad (Circle / Square on DualSense or DualShock 4). Works while the station is playing."))
     table.insert(rows, help_topic("Switching sources",
-        "When you pick another source, the previous player is paused first, then the new one starts and is captured immediately."))
+        "When you pick another source, the previous player is paused first, then the new one starts and is captured immediately. The selected source is saved for future launches; a desktop app or local player is launched automatically at game start, browsers are never auto-launched."))
     table.insert(rows, UI.header("Volume"))
     table.insert(rows, help_topic("Station volume",
-        "The station has its own volume, 0-100%, separate for a car and for on foot, and saved between sessions.\n\nKeyboard: Ctrl+Up / Ctrl+Down — tap for a 5% step; hold for 0.5 s to start a smooth sweep (0-100 in 2.5 s).\nGamepad: hold the radio wheel (d-pad left; Q or CapsLock in a car, Left on foot) and use LT / RT the same way.\n\nBoth levels are also in Settings. A small bar appears at the bottom while the volume changes."))
+        "The station has its own volume, 0-100%, separate for a car and for on foot, and saved between sessions.\n\nKeyboard: Ctrl+Up / Ctrl+Down - tap for a 5% step; hold for 0.5 s to start a smooth sweep (0-100 in 2.5 s).\nGamepad: hold the radio wheel (d-pad left; Q or CapsLock in a car, Left on foot) and use LT / RT the same way.\n\nBoth levels are also in Settings. A thin bar appears under the radio track-name panel while the volume changes."))
     return rows
 end
 

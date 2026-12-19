@@ -1,10 +1,19 @@
-# VI Ultimate Radio
+<p align="center">
+  <img src="assets/banner.png" alt="VI Ultimate Radio — by vzlslvt" width="100%">
+</p>
 
-**by vzlslvt**
+<p align="center">
+  <b>English</b> · <a href="README.ru.md">Русский</a>
+</p>
 
-[Русский](README.ru.md)
+<p align="center">
+  <a href="https://github.com/jecknaguib-pixel/VI_Ultimate_Radio/releases/latest"><img src="https://img.shields.io/github/v/release/jecknaguib-pixel/VI_Ultimate_Radio?style=for-the-badge&label=release&color=ff4fb0" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/6%20%2F%20VI-1.0.2.1-ffb45e?style=for-the-badge" alt="6 / VI build 1.0.2.1">
+  <img src="https://img.shields.io/badge/platform-Windows%20x64-27a9ff?style=for-the-badge" alt="Windows x64">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/jecknaguib-pixel/VI_Ultimate_Radio?style=for-the-badge&color=8b5cf6" alt="MIT License"></a>
+</p>
 
-One radio station in **6 / VI** for Yandex Music, Spotify, Apple Music, Deezer, Tidal, VK Music, Twitch, Microsoft Edge, Google Chrome, Firefox, Opera, Brave, Yandex Browser, Vivaldi, Windows Media Player, AIMP, foobar2000, MusicBee, VLC, MPC-HC, MPC-BE, PotPlayer, Winamp and custom players — all through one station on the radio wheel.
+One radio station in **6 / VI** for Yandex Music, Spotify, Apple Music, Deezer, Tidal, VK Music, Twitch, Microsoft Edge, Google Chrome, Firefox, Opera, Brave, Yandex Browser, Vivaldi, Windows Media Player, AIMP, foobar2000, MusicBee, VLC, MPC-HC, MPC-BE, PotPlayer, Winamp and custom players — all through one station on the radio wheel. Made by **vzlslvt**.
 
 ## Requirements
 
@@ -30,7 +39,7 @@ Station volume starts at 100% for both car and on foot; the two levels are saved
 | --- | --- | --- |
 | VI Ultimate Radio menu | **F8** (`gui_hotkey`) | **LB + D-pad Up** (`gui_pad`) |
 | Station volume | **Ctrl + ↑ / Ctrl + ↓** — tap: 5% step; hold 0.5 s: smooth sweep (0–100 in 2.5 s) | Hold the radio wheel open (D-pad Left; in a car also Q / CapsLock, on foot ←) + **LT / RT** — same tap / hold mechanics |
-| Next / previous track on the radio wheel | — | Hold **D-pad Left** + **B / X** (XInput) or **Circle / Square** (DualSense, DualShock 4) |
+| Next / previous track | **Ctrl + → / Ctrl + ←** (while the station is playing) | Hold **D-pad Left** + **B / X** (XInput) or **Circle / Square** (DualSense, DualShock 4) |
 
 Changing the volume briefly shows a thin, fully rounded volume bar under the radio track-name panel.
 
@@ -93,7 +102,8 @@ autostart_source = "yandex"     # preferred source when source = "auto"
 pause_on_start = true           # pause whatever was playing when the world loads
 continuous_playback = false     # do not pause when leaving our station
 world_radios = true             # keep playing at any receiver the game plays the station at (car nearby, world radio, headphones)
-controller_skip = true          # gamepad track skipping
+controller_skip = true          # gamepad track skipping (hold radio wheel + B / X)
+keyboard_skip = true            # keyboard track skipping (Ctrl+Right / Ctrl+Left)
 station_volume = true           # station volume controls (Ctrl+Up/Down and LT/RT)
 album_art = false               # track cover instead of the station icon on the wheel
 volume_db = 0.0                 # overall station level relative to game stations, dB (-20..10)

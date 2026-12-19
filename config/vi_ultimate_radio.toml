@@ -34,7 +34,9 @@ continuous_playback = false
 # Keep playing while the game plays the station at any receiver (a car left nearby,
 # world radio, headphones); false follows only the player's own car radio.
 world_radios = true
+# Track skipping: gamepad hold d-pad left + B/X; keyboard Ctrl+Right / Ctrl+Left.
 controller_skip = true
+keyboard_skip = true
 album_art = false
 
 # Station volume control (0-100%, default 100% for both, car and on foot saved separately):
