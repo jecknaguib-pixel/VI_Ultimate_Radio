@@ -566,6 +566,8 @@ pub struct SourceVolume {
     saved_source: Option<String>,
     restore_due: Option<Instant>,
     last_check: Option<Instant>,
+    /// when the source's own volume was last lowered (for waiting out the Windows ramp before playback starts)
+    lowered_at: Option<Instant>,
     /// Spotify goes on playing on the PC when the game exits (link.rs: it was playing before the station took it and
     /// pause_on_start = false), else the exit guard pauses it first; `written`: what the volume file says now.
     hand_back: bool,
@@ -575,7 +577,8 @@ pub struct SourceVolume {
 impl SourceVolume {
     /// Start of the link thread: a volume left low by a crash is put back.
     pub fn new() -> Self {
-        let mut s = SourceVolume { saved: None, saved_source: None, restore_due: None, last_check: None, hand_back: false, written: false };
+        let mut s = SourceVolume { saved: None, saved_source: None, restore_due: None, last_check: None,
+                                   lowered_at: None, hand_back: false, written: false };
         let lock = FileLock::take();
         // no lock: an older guard is restoring right now; the file stays its job
         if let (Some(_), Ok(t)) = (&lock, std::fs::read_to_string(vol_file())) {
@@ -610,34 +613,66 @@ impl SourceVolume {
         }
         if on {
             self.restore_due = None;
-            // (re)lower every 2 s at most: Spotify makes its session when it starts playing, and a user may raise it
+            // (re)lower every 2 s at most: the app makes its session when it starts playing, and a user may raise it
             if self.last_check.map(|t| t.elapsed() < Duration::from_secs(2)).unwrap_or(false) && FEED.load(Ordering::Relaxed) { return; }
             self.last_check = Some(Instant::now());
             unsafe { self.lower(playing); }
         } else if grace && self.saved.is_some() {
             self.restore_due = None; // no wave player of ours runs, the ring just keeps the latest audio
             // still lowered every 2 s at most, as while ours plays: with continuous_playback this lasts as long as the
-            // player is away, and a new Spotify session (another device) or a raised mixer slider would be heard
+            // player is away, and a new app session (another device) or a raised mixer slider would be heard
             if self.last_check.map_or(true, |t| t.elapsed() >= Duration::from_secs(2)) {
                 self.last_check = Some(Instant::now());
                 unsafe { self.lower(playing); }
             }
         } else {
             if FEED.swap(false, Ordering::SeqCst) { log("inject: feeding off"); }
-            if self.saved.is_some() {
-                // after the link paused Spotify, so its full-volume tail is not heard
-                let due = *self.restore_due.get_or_insert_with(|| Instant::now() + Duration::from_millis(600));
-                if Instant::now() >= due { self.restore_now(); }
-            }
+            // Restore only once the link thread confirmed the source was paused (source_stopped): restoring while the
+            // app still plays would make it audible at full volume on the desktop.
+            if self.saved.is_some() && self.restore_due.is_some_and(|t| Instant::now() >= t) { self.restore_now(); }
         }
     }
 
-    /// Called right before starting playback so volume is already low when sound begins.
-    pub fn lower_now(&mut self, playing: bool) {
-        unsafe { self.lower(playing); }
+    /// Cancel a pending restore: the station is using the source again.
+    pub fn cancel_restore(&mut self) {
+        self.restore_due = None;
     }
 
-    unsafe fn lower(&mut self, playing: bool) {
+    /// The link thread confirmed the source is no longer playing for the station (paused, stopped or handed back):
+    /// put its own volume back after a short delay so the tail is not heard.
+    pub fn source_stopped(&mut self) {
+        if FEED.swap(false, Ordering::SeqCst) { log("inject: feeding off"); }
+        if self.saved.is_some() && self.restore_due.is_none() {
+            self.restore_due = Some(Instant::now() + Duration::from_millis(600));
+        }
+    }
+
+    pub fn has_saved(&self) -> bool { self.saved.is_some() }
+
+    /// Called right before starting playback so volume is already low when sound begins.
+    pub fn lower_now(&mut self, playing: bool) -> bool {
+        unsafe { self.lower(playing) }
+    }
+
+    /// Lower the source and wait out the Windows volume ramp (if the volume actually changed) before asking it to
+    /// play: the app must already be quiet when the first frame starts, or its own output leaks loudly for ~0.5 s.
+    pub fn arm_for_play(&mut self) {
+        unsafe { self.lower(true); }
+        if let Some(at) = self.lowered_at {
+            let wait = HOLD.saturating_sub(at.elapsed());
+            if !wait.is_zero() { std::thread::sleep(wait); }
+        }
+    }
+
+    /// Right after a play command: catch an audio session the app may create or raise on starting playback.
+    pub fn recheck_after_play(&mut self) {
+        for i in 0..4 {
+            unsafe { self.lower(true); }
+            if i < 3 { std::thread::sleep(Duration::from_millis(60)); }
+        }
+    }
+
+    unsafe fn lower(&mut self, playing: bool) -> bool {
         let src = crate::source::current_id().to_string();
         if let Some(prev) = self.saved_source.as_deref() {
             if !prev.eq_ignore_ascii_case(&src) {
@@ -651,6 +686,7 @@ impl SourceVolume {
                         self.saved = None;
                         self.saved_source = None;
                         self.restore_due = None;
+                        self.lowered_at = None;
                     }
                 } else {
                     // If that fails (lock busy / session not ready), keep retrying the old restore and do NOT
@@ -660,12 +696,12 @@ impl SourceVolume {
                 if self.saved.is_some() {
                     FEED.store(false, Ordering::SeqCst);
                     COMP.store(1f32.to_bits(), Ordering::SeqCst);
-                    return;
+                    return false;
                 }
             }
         }
         let sess = source_sessions(&src);
-        if sess.is_empty() { return; }
+        if sess.is_empty() { return false; }
         let mut changed = false;
         for v in &sess {
             let Ok(cur) = v.GetMasterVolume() else { continue };
@@ -674,12 +710,12 @@ impl SourceVolume {
             if cur > V_LOW * 1.5 || muted {
                 if self.saved.is_none() {
                     // never lower without the recovery file: no lock now, try again at the next tick
-                    let Some(_lock) = FileLock::take() else { return };
+                    let Some(_lock) = FileLock::take() else { return false };
                     let keep = cur;
                     // no file = nothing could put the volume back after the game exits: then do not lower at all
                     if let Err(e) = std::fs::write(vol_file(), saved_line(keep, muted, self.hand_back, &src)) {
                         if !WRITE_WARNED.swap(true, Ordering::Relaxed) { log(&format!("inject: cannot write the volume file ({e}); source is not lowered")); }
-                        return;
+                        return false;
                     }
                     self.written = self.hand_back;
                     self.saved = Some((keep, muted));
@@ -696,6 +732,7 @@ impl SourceVolume {
         if changed {
             let hold = if playing { HOLD } else { HOLD_PAUSED };
             HOLD_UNTIL.store((crate::beat::now_s() + hold.as_secs_f64()).to_bits(), Ordering::SeqCst);
+            self.lowered_at = Some(Instant::now());
             log(&format!("inject: {} lowered to {V_LOW} (was {:.2}); its audio goes through the game", crate::source::label(), self.saved.map_or(1.0, |s| s.0)));
             VOL_EVENT.store(1, Ordering::Relaxed);
             VOL_GEN.fetch_add(1, Ordering::Relaxed);
@@ -708,6 +745,7 @@ impl SourceVolume {
             FEED.store(false, Ordering::SeqCst);
             COMP.store(1f32.to_bits(), Ordering::SeqCst);
         }
+        changed
     }
 
     fn restore_now(&mut self) {
@@ -726,6 +764,7 @@ impl SourceVolume {
         }
         self.saved = None;
         self.saved_source = None;
+        self.lowered_at = None;
         let _ = std::fs::remove_file(vol_file());
         drop(lock);
         self.restore_due = None;

@@ -1,8 +1,7 @@
 //! Station volume: 0..100% for the car and for portable (on foot) playback,
-//! kept separately and saved between sessions in `vi_ultimate_radio_level.txt` and
-//! `vi_ultimate_radio_portable_level.txt` next to the DLL. Older
-//! `vi_radio_level*.txt` and `yandex_radio_level*.txt` files are read when the
-//! new ones are not there yet, so levels from previous builds carry over.
+//! kept separately and saved between sessions in `vi_ultimate_radio_level.txt`
+//! and `vi_ultimate_radio_portable_level.txt` next to the DLL. Fresh installs
+//! start at 100% for both contexts.
 //!
 //! The audio block we feed into the game is multiplied by the current
 //! context's level (`inject.rs`, `station_gain`), on top of `volume_db` and
@@ -24,18 +23,10 @@ fn parse_level(text: &str) -> Option<u8> {
     text.trim().parse::<i32>().ok().map(|v| v.clamp(0, 100) as u8)
 }
 
-/// (level, came from an older level file)
-fn load_one(new: &str, legacy: &[&str]) -> (u8, bool) {
+/// Saved level from `new`, or 100% when the file is missing or invalid.
+fn load_one(new: &str) -> u8 {
     let dir = crate::our_dir();
-    if let Ok(text) = std::fs::read_to_string(dir.join(new)) {
-        if let Some(v) = parse_level(&text) { return (v, false); }
-    }
-    for name in legacy {
-        if let Ok(text) = std::fs::read_to_string(dir.join(name)) {
-            if let Some(v) = parse_level(&text) { return (v, true); }
-        }
-    }
-    (100, false)
+    std::fs::read_to_string(dir.join(new)).ok().and_then(|text| parse_level(&text)).unwrap_or(100)
 }
 
 fn file_name(car: bool) -> &'static str {
@@ -54,19 +45,15 @@ fn update_gain() {
 /// Load saved levels. Call once at start-up (after `source::init`).
 pub fn init() {
     INIT.call_once(|| {
-        let (car, car_legacy) = load_one("vi_ultimate_radio_level.txt",
-            &["vi_radio_level.txt", "yandex_radio_level.txt"]);
-        let (portable, portable_legacy) = load_one("vi_ultimate_radio_portable_level.txt",
-            &["vi_radio_portable_level.txt", "yandex_radio_portable_level.txt"]);
+        let car = load_one("vi_ultimate_radio_level.txt");
+        let portable = load_one("vi_ultimate_radio_portable_level.txt");
         CAR.store(car, Ordering::SeqCst);
         PORTABLE.store(portable, Ordering::SeqCst);
         update_gain();
-        // keep the new files present (and migrate older levels on first run)
+        // keep the files present so the current levels are easy to see and edit
         let _ = save_level(true, car);
         let _ = save_level(false, portable);
-        crate::log(&format!(
-            "volume: station volume loaded: car {car}%, on foot {portable}%{}",
-            if car_legacy || portable_legacy { " (migrated from previous level files)" } else { "" }));
+        crate::log(&format!("volume: station volume loaded: car {car}%, on foot {portable}%"));
     });
 }
 

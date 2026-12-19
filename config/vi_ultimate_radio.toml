@@ -25,14 +25,16 @@ gui_pad = "LB+DPAD_UP"
 autostart = true
 autostart_source = "yandex"
 
-# Station / playback behaviour (same meaning as before):
+# Station / playback behaviour:
 pause_on_start = true
 continuous_playback = false
-world_radios = false
+# Keep playing while the game plays the station at any receiver (a car left nearby,
+# world radio, headphones); false follows only the player's own car radio.
+world_radios = true
 controller_skip = true
 album_art = false
 
-# Station volume control (0-100%, car and on foot saved separately):
+# Station volume control (0-100%, default 100% for both, car and on foot saved separately):
 #   Ctrl+Up / Ctrl+Down        5% per step (hold to repeat)
 #   hold radio wheel + LT/RT  10% per step
 # The two levels are also in the F8 menu (Settings) and saved next to the DLL.

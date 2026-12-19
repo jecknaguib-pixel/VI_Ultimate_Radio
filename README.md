@@ -14,7 +14,7 @@ One radio station in **6 / VI** for Yandex Music, Spotify, Apple Music, Deezer, 
 
 ## Installation
 
-1. Remove old files: `yandex_radio*.asi`, `yandex_radio.toml`, `vi_radio.asi`, `vi_radio.toml` from `plugins`; `vi_radio.luau` from `scripts` (you can keep `*_level*.txt`).
+1. Remove old files: `yandex_radio*.asi`, `yandex_radio.toml`, `vi_radio.asi`, `vi_radio.toml` from `plugins`; `vi_radio.luau` from `scripts`.
 2. Copy to `plugins`:
    - `vi_ultimate_radio.asi`
    - `vi_ultimate_radio.toml`
@@ -22,7 +22,7 @@ One radio station in **6 / VI** for Yandex Music, Spotify, Apple Music, Deezer, 
    - `vi_ultimate_radio.luau`
 4. Launch the game through VISE.
 
-Old station volume levels from `vi_radio_level*.txt` / `yandex_radio_level*.txt` are migrated automatically on first launch if the new files do not exist yet.
+Station volume starts at 100% for both car and on foot; the two levels are saved separately in `vi_ultimate_radio_level.txt` and `vi_ultimate_radio_portable_level.txt` next to the DLL.
 
 ## Controls
 
@@ -60,7 +60,8 @@ Separate several custom sources with `;`. The player then appears in the **Custo
 - The mod loads into the game process as a VISE ASI plugin; game files are not modified.
 - The selected player's audio is captured with Windows process loopback, the app itself is muted while on air, and its volume is restored when you exit the game (a guard handles crashes).
 - Captured audio goes through the game's radio path: the game's radio volume, distance falloff and station effects apply. On top of that, the station has its own 0–100% volume, separately for car and on foot.
-- **Autostart** opens the selected app when the game starts if it is not running; nothing plays during loading. Playback starts when the station is first used, and the app volume is lowered before playback so there is no loud start. If the app has no media session yet, the mod presses `K` in its window once and takes the session. Focus returns to the game.
+- **Autostart** opens the selected app when the game starts if it is not running; nothing plays during loading. Playback starts when the station is first used, and the app volume is lowered and its ramp is allowed to finish before playback so there is no loud start. If the app has no media session yet, the mod asks it to start playback with the standard Windows media-play message (no synthetic key presses). Focus returns to the game.
+- While the game keeps playing the station at any receiver — including a car left nearby — the audio keeps running; it resumes if the car becomes audible again.
 - **Switching sources** in F8 pauses the previous player first, then restores its volume, and only then starts the new source.
 - Commands go directly to the selected Windows SMTC session instead of global media keys.
 
@@ -68,7 +69,7 @@ Separate several custom sources with `;`. The player then appears in the **Custo
 
 - A browser is captured as a whole: audio from other tabs of the same browser goes on air too. For SoundCloud / YouTube Music, use a browser playing only the player you need.
 - Local files work through a player that publishes a Windows media session. Loudness normalization for local files and the UI Automation artist list are Spotify-only; other players provide metadata from the media session and their audio is played as is.
-- If Yandex has no Windows media session, the mod presses `K` in its window once when the station is first used. No key press is needed if the app already exposes a session.
+- If a player has not exposed a Windows media session and does not react to the standard media-play message, start playback in that app once; the mod never sends keyboard shortcuts to players.
 
 ## Files next to the DLL
 
@@ -89,7 +90,7 @@ autostart = true
 autostart_source = "yandex"     # app to launch when the game starts
 pause_on_start = true           # pause whatever was playing when the world loads
 continuous_playback = false     # do not pause when leaving our station
-world_radios = false            # also count radios out in the world
+world_radios = true             # keep playing at any receiver the game plays the station at (car nearby, world radio, headphones)
 controller_skip = true          # gamepad track skipping
 station_volume = true           # station volume controls (Ctrl+Up/Down and LT/RT)
 album_art = false               # track cover instead of the station icon on the wheel
