@@ -37,7 +37,10 @@ const POLL: Duration = Duration::from_millis(10);
 /// An empty controller slot is slow to ask (XInput); empty ones are looked at this often.
 const SCAN: Duration = Duration::from_secs(2);
 
-const TRIGGER_THRESHOLD: u8 = 64;
+/// Analog trigger thresholds with hysteresis: an axis hovering around one threshold must not chatter into repeated
+/// taps. Down at >= ON, up again only below OFF.
+const TRIGGER_ON: u8 = 80;
+const TRIGGER_OFF: u8 = 40;
 /// Per tap / trigger press: one 5% step for precise adjustment.
 const TAP_STEP: u8 = 5;
 /// Holding starts the smooth ramp after this offset (like the Windows volume keys).
@@ -226,6 +229,8 @@ impl Hold {
 struct VolumeKeys {
     key_hold: Hold,
     pad_hold: Hold,
+    lt_down: bool,
+    rt_down: bool,
     suppress_lt: bool,
     suppress_rt: bool,
 }
@@ -233,7 +238,7 @@ struct VolumeKeys {
 impl Default for VolumeKeys {
     fn default() -> Self {
         VolumeKeys { key_hold: Hold::new("Ctrl+Up", "Ctrl+Down"), pad_hold: Hold::new("RT", "LT"),
-                     suppress_lt: false, suppress_rt: false }
+                     lt_down: false, rt_down: false, suppress_lt: false, suppress_rt: false }
     }
 }
 
@@ -242,6 +247,8 @@ impl VolumeKeys {
         if !VOLUME_ENABLED.load(Ordering::Relaxed) {
             self.key_hold.set_dir(0, now);
             self.pad_hold.set_dir(0, now);
+            self.lt_down = false;
+            self.rt_down = false;
             self.suppress_lt = false;
             self.suppress_rt = false;
             return;
@@ -250,17 +257,27 @@ impl VolumeKeys {
         // held open (controller D-pad left, or the game's keyboard wheel hold keys for the current context).
         if baseline {
             // A trigger already down when a controller connects is not a new press until released.
-            self.suppress_lt = cur.lt >= TRIGGER_THRESHOLD;
-            self.suppress_rt = cur.rt >= TRIGGER_THRESHOLD;
+            self.lt_down = cur.lt >= TRIGGER_ON;
+            self.rt_down = cur.rt >= TRIGGER_ON;
+            self.suppress_lt = self.lt_down;
+            self.suppress_rt = self.rt_down;
         }
-        if cur.lt < TRIGGER_THRESHOLD { self.suppress_lt = false; }
-        if cur.rt < TRIGGER_THRESHOLD { self.suppress_rt = false; }
+        if self.lt_down {
+            if cur.lt < TRIGGER_OFF { self.lt_down = false; self.suppress_lt = false; }
+        } else if cur.lt >= TRIGGER_ON {
+            self.lt_down = true;
+        }
+        if self.rt_down {
+            if cur.rt < TRIGGER_OFF { self.rt_down = false; self.suppress_rt = false; }
+        } else if cur.rt >= TRIGGER_ON {
+            self.rt_down = true;
+        }
         let in_car = crate::volume::in_car();
         let radio_key = cur.buttons & DPAD_LEFT != 0
             || if in_car { key_down(VK_Q) || key_down(VK_CAPITAL) } else { key_down(VK_LEFT) };
         let active = front && crate::image_base() != 0 && radio_key;
-        let lt_down = cur.lt >= TRIGGER_THRESHOLD && !self.suppress_lt;
-        let rt_down = cur.rt >= TRIGGER_THRESHOLD && !self.suppress_rt;
+        let lt_down = self.lt_down && !self.suppress_lt;
+        let rt_down = self.rt_down && !self.suppress_rt;
         let pad_dir = if active && !(lt_down && rt_down) {
             if lt_down { -1 } else if rt_down { 1 } else { 0 }
         } else { 0 };

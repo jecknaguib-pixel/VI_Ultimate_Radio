@@ -705,32 +705,37 @@ pub fn restore_game_focus() -> bool {
     match game_window() { Some(g) => set_foreground(g), None => false }
 }
 
-/// Ask the running source app to start playback by posting `WM_APPCOMMAND`
-/// (`APPCOMMAND_MEDIA_PLAY`) to its window. No focus change and no synthetic
-/// keyboard keys: in Yandex Music the `K` key toggles playback and caused
-/// random pauses at track transitions. Returns true if the message was posted.
-pub fn nudge_play(id: &str) -> bool {
-    static LAST_NUDGE: LazyLock<Mutex<Option<(String, std::time::Instant)>>> = LazyLock::new(|| Mutex::new(None));
-    {
-        let Ok(mut last) = LAST_NUDGE.lock() else { return false };
-        if let Some((prev, at)) = last.as_ref() {
-            if prev == id && at.elapsed() < std::time::Duration::from_secs(5) { return false; }
-        }
-        *last = Some((id.to_string(), std::time::Instant::now()));
-    }
+/// Start playback in a freshly running app that has never published a media session:
+/// briefly focus its window, press K (Yandex Music's play/pause hotkey) and give
+/// focus back to the game. Used once per fresh app run; link.rs never calls it
+/// when an existing session merely flickers between tracks.
+pub fn poke_source(id: &str) -> bool {
     let pids = source_pids_for(id);
     if pids.is_empty() { return false; }
     let wins = top_windows_for_pids(&pids);
     let Some(&win) = wins.first() else { return false };
-    const WM_APPCOMMAND: u32 = 0x0319;
-    const APPCOMMAND_MEDIA_PLAY: isize = 46;
-    let lparam = APPCOMMAND_MEDIA_PLAY << 16;
-    let ok = unsafe {
-        windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
-            win as windows_sys::Win32::Foundation::HWND, WM_APPCOMMAND, win as usize, lparam) != 0
-    };
-    if ok { crate::log(&format!("first use: asked {id} to play (WM_APPCOMMAND)")); }
-    ok
+    let game = game_window();
+    if !set_foreground(win) { restore_game_focus(); return false; }
+    std::thread::sleep(std::time::Duration::from_millis(220));
+    let fg = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    let mut fgpid = 0u32;
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(fg, &mut fgpid); }
+    if !pids.contains(&fgpid) { restore_game_focus(); return false; }
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+    unsafe {
+        let mut inputs: [INPUT; 2] = std::mem::zeroed();
+        inputs[0].r#type = INPUT_KEYBOARD;
+        inputs[0].Anonymous.ki.wVk = 0;
+        inputs[0].Anonymous.ki.wScan = 0x25; // PC scancode of K
+        inputs[0].Anonymous.ki.dwFlags = KEYEVENTF_SCANCODE;
+        inputs[1] = inputs[0];
+        inputs[1].Anonymous.ki.dwFlags = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP;
+        SendInput(2, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    if let Some(g) = game { set_foreground(g); } else { restore_game_focus(); }
+    crate::log(&format!("first use: pressed K in {id} to start playback (no session yet)"));
+    true
 }
 
 /// Source that should lead the auto mode: autostart_source, else the

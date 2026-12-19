@@ -66,7 +66,7 @@ local help_list: any = nil
 
 local function build_sources_rows(): { any }
     local rows: { any } = {}
-    table.insert(rows, UI.info("Author", "by vzlslvt  -  0.2.1"))
+    table.insert(rows, UI.info("Author", "by vzlslvt  -  0.2.2"))
     table.insert(rows, UI.info(state.station or "VI Ultimate Radio", state.status or "idle"))
     table.insert(rows, UI.info("Source", (state.label or "not selected") .. (state.mode == "auto" and "  [auto]" or "")))
     table.insert(rows, UI.info("Volume", tostring(state.volume or 100) .. "%" .. (state.in_car and "  [car]" or "  [on foot]")))
@@ -107,7 +107,7 @@ end
 
 local function build_settings_rows(): { any }
     local rows: { any } = {}
-    table.insert(rows, UI.info("Author", "by vzlslvt  -  0.2.1"))
+    table.insert(rows, UI.info("Author", "by vzlslvt  -  0.2.2"))
     table.insert(rows, UI.toggle("Autostart player", state.autostart, function(v)
         send({ cmd = "set", key = "autostart", value = if v then "true" else "false" })
     end, { desc = "Start the selected app when the game starts, if it is not running. Playback begins only on first use." }))
@@ -137,7 +137,7 @@ local function build_help_rows(): { any }
     local rows: { any } = {}
     table.insert(rows, UI.header("About"))
     table.insert(rows, help_topic("VI Ultimate Radio - by vzlslvt",
-        "One station on the radio wheel for every player on the PC.\n\nVersion 0.2.1."))
+        "One station on the radio wheel for every player on the PC.\n\nVersion 0.2.2."))
     table.insert(rows, UI.header("How to choose"))
     table.insert(rows, help_topic("Browsers",
         "For SoundCloud, YouTube Music, VK or any web player, choose the browser where it plays. The whole browser's audio is captured."))
@@ -218,18 +218,20 @@ if type(vise) == "table" and type(vise.events) == "table" and type(vise.events.o
 end
 send({ cmd = "emit" })
 
--- Small game-style volume bar at the bottom of the screen while the station volume changes.
+-- Thin fully rounded volume bar under the radio track-name panel (no background plate).
 UI.hud(function(dt: number)
     volume_bar.time += dt
     local target = if volume_bar.time <= volume_bar.show_until then 1 else 0
     volume_bar.alpha += (target - volume_bar.alpha) * math.min(1, dt * 10)
     if volume_bar.alpha <= 0.01 then return end
-    local w, h = 260, 40
-    local x, y = UI.anchor("bottom", w, h, 72)
+    local w, h = 300, 6
+    local x, y = UI.anchor("top", w, h, 320)
     Draw.set_alpha(volume_bar.alpha)
-    Draw.rect(x, y, w, h, { 32, 32, 44, 0.82 })
-    Draw.rect(x, y, 4, h, { 253, 138, 180, 1 })
-    UI.bar(x + 16, y + (h - 8) / 2, w - 32, volume_bar.value / 100, { height = 8 })
+    Draw.round_rect(x, y, w, h, h / 2, { 255, 255, 255, 0.22 })
+    local fw = w * math.clamp(volume_bar.value / 100, 0, 1)
+    if fw > 0 then
+        Draw.round_rect(x, y, fw, h, math.min(h / 2, fw / 2), { 245, 245, 245, 0.95 })
+    end
     Draw.set_alpha(1)
 end)
 

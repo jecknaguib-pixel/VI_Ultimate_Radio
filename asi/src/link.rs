@@ -131,6 +131,7 @@ struct Link {
     manual_pause: bool,             // the menu Pause button: do not auto-play until Play or a source change
     source_id: String,              // source used on the previous tick
     session_seen: bool,             // a media session of the current source was seen (its loss is then transient)
+    fresh_kick_tried: bool,         // already pressed play once for this freshly running app with no session
 }
 
 static FILES_STARTED: AtomicBool = AtomicBool::new(false);
@@ -175,7 +176,7 @@ fn run() {
                        last_carrier: f32::NAN.to_bits(), last_sid: 0x10000, pause_on_start: true, continuous: false, start_check: None,
                        was_playing: false, loud, local: None, local_until: None,
                        art: crate::art::Art::new(toml_bool(&toml, "album_art").unwrap_or(false)), diag: crate::diag::Diag::new(),
-                       manual_pause: false, source_id: String::new(), session_seen: false };
+                       manual_pause: false, source_id: String::new(), session_seen: false, fresh_kick_tried: false };
     crate::source::ensure_autostart();
     l.pause_on_start = toml_bool(&toml, "pause_on_start").unwrap_or(true);
     if l.pause_on_start { l.start_check = Some(Instant::now() + START_CHECK); } else { log(&format!("link: pause_on_start = false: {} playing outside the game is left alone", crate::source::label())); }
@@ -391,6 +392,7 @@ impl Link {
         self.local = if crate::source::is_spotify() { None } else { Some(false) };
         self.local_until = Some(Instant::now() + LOCAL_LOOK);
         self.session_seen = false;
+        self.fresh_kick_tried = false;
         if had_old && !old_still_playing {
             // The old app was paused (or already paused): its own volume can go back.
             self.vol.source_stopped();
@@ -495,7 +497,9 @@ impl Link {
                     }
                 }
             }
-            // 2) no playing session: prefer the configured / autostart source, even paused
+            // 2) no playing session: use the configured / autostart source (its paused
+            // session, or wait for / start it if the app is running without one). Do not
+            // silently pick a paused session of another player.
             if picked.is_none() {
                 let pref = crate::source::preferred_source();
                 if let Some(d) = crate::source::find(&pref) {
@@ -507,21 +511,8 @@ impl Link {
                             break;
                         }
                     }
-                    if picked.is_none() && crate::source::is_running(d.id) {
+                    if picked.is_none() {
                         crate::source::set_current(d.id);
-                    }
-                }
-            }
-            // 3) fallback: any registered paused session, by source_order
-            if picked.is_none() {
-                'pick_paused: for def in &order {
-                    for i in 0..n {
-                        let s = sessions.GetAt(i)?;
-                        if crate::source::session_matches(&s, def.id) {
-                            crate::source::set_current(def.id);
-                            picked = Some(s);
-                            break 'pick_paused;
-                        }
                     }
                 }
             }
@@ -562,23 +553,40 @@ impl Link {
                 self.state(format!("ours={want} radio_on={on} source={picked_id} waiting for capture"));
                 return Ok(());
             }
-            // Fresh app with no media session yet: lower its output first, then ask it to play once through
-            // WM_APPCOMMAND (no synthetic keys: K in Yandex toggles playback and caused pauses/skips).
-            self.vol.arm_for_play();
-            if crate::source::nudge_play(picked_id) {
-                for _ in 0..6 {
-                    std::thread::sleep(Duration::from_millis(100));
-                    if let Ok(mgr2) = Manager::RequestAsync().and_then(|op| op.join()) {
-                        if let Ok(sessions2) = mgr2.GetSessions() {
-                            let n2 = sessions2.Size().unwrap_or(0);
-                            for i in 0..n2 {
-                                if let Ok(s) = sessions2.GetAt(i) {
-                                    if crate::source::session_matches(&s, picked_id) { picked = Some(s); break; }
+            // Fresh app that has never published a media session this run: start its playback once (focus its
+            // window, press play/pause, return focus). While it starts, keep lowering its audio session as soon
+            // as it appears, even before the media session is published, and look for that session too.
+            if !self.fresh_kick_tried {
+                self.fresh_kick_tried = true;
+                self.vol.lower_now(true);
+                if crate::source::poke_source(picked_id) {
+                    for step in 0..24 {
+                        std::thread::sleep(Duration::from_millis(50));
+                        self.vol.lower_now(true);
+                        if step % 2 == 1 {
+                            if let Ok(mgr2) = Manager::RequestAsync().and_then(|op| op.join()) {
+                                if let Ok(sessions2) = mgr2.GetSessions() {
+                                    let n2 = sessions2.Size().unwrap_or(0);
+                                    for i in 0..n2 {
+                                        if let Ok(s) = sessions2.GetAt(i) {
+                                            if crate::source::session_matches(&s, picked_id) { picked = Some(s); break; }
+                                        }
+                                    }
                                 }
                             }
                         }
+                        if picked.is_some() { break; }
                     }
-                    if picked.is_some() { break; }
+                }
+            } else if let Ok(mgr2) = Manager::RequestAsync().and_then(|op| op.join()) {
+                // Already kicked once: only look for the session now, never repeat keys.
+                if let Ok(sessions2) = mgr2.GetSessions() {
+                    let n2 = sessions2.Size().unwrap_or(0);
+                    for i in 0..n2 {
+                        if let Ok(s) = sessions2.GetAt(i) {
+                            if crate::source::session_matches(&s, picked_id) { picked = Some(s); break; }
+                        }
+                    }
                 }
             }
             if picked.is_none() {
@@ -595,6 +603,7 @@ impl Link {
             let prev_was_playing = !self.source_id.is_empty() && self.source_id != id;
             self.switch_source(&sessions, id);
             self.session_seen = false;
+            self.fresh_kick_tried = false;
             if self.ours_playing {
                 self.ours_playing = false;
                 self.vol.source_stopped();
@@ -698,8 +707,9 @@ impl Link {
         if want && playing {
             self.manual_pause = false;
             if !self.ours_playing {
-                // took over a source that was already playing: lower it right away
-                self.vol.lower_now(true);
+                // Took over a source that is already playing: lower it now and re-check briefly to catch a
+                // fresh audio session / Windows volume ramp.
+                self.vol.recheck_after_play();
             }
             self.ours_playing = true;
         }
