@@ -551,11 +551,11 @@ mod tests {
         let path = dir.join("icon_rgba.bin");
         let built_in = load_pixels(&path).expect("missing override uses embedded PNG on a fresh thread");
         assert_eq!(built_in.len(), PIXELS);
-        // SHA-256 of assets/icon.png's decoded RGBA pixels (VI Ultimate Radio sunset icon).
+        // SHA-256 of assets/icon.png's decoded RGBA pixels (VZLSLVT RADIO palette icon).
         use sha2::{Digest, Sha256};
         assert_eq!(format!("{:x}", Sha256::digest(&built_in)),
-            "886e1e04b50fd799b967686306ab2333c5b7b9b0e798d0cf09b6e8de6a61a170",
-            "embedded decoder must preserve the VI Ultimate Radio icon byte for byte");
+            "30a838f6f7a2d484d3447ee494f1ec1c2dfce66f13f369a203261dd3f70281c6",
+            "embedded decoder must preserve the VZLSLVT RADIO icon byte for byte");
         assert!(built_in.iter().skip(3).step_by(4).all(|&a| a == 255), "VI Ultimate Radio icon is fully opaque");
         let custom = vec![37; PIXELS];
         std::fs::write(&path, &custom).unwrap();
