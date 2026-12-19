@@ -705,15 +705,37 @@ pub fn restore_game_focus() -> bool {
     match game_window() { Some(g) => set_foreground(g), None => false }
 }
 
+/// The largest visible titled top-level window of the app (its main window; hidden Chromium helpers are skipped).
+fn main_window_for_pids(pids: &[u32]) -> Option<isize> {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    struct Found { pids: Vec<u32>, best: isize, area: i64 }
+    unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> BOOL {
+        let f = &mut *(lp as *mut Found);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, &mut pid);
+        if !f.pids.contains(&pid) || !GetWindow(h, GW_OWNER).is_null() || GetWindowTextLengthW(h) <= 0 { return 1; }
+        if IsWindowVisible(h) == 0 { return 1; }
+        let mut rc: RECT = std::mem::zeroed();
+        if GetWindowRect(h, &mut rc) == 0 { return 1; }
+        let area = (rc.right - rc.left).max(0) as i64 * (rc.bottom - rc.top).max(0) as i64;
+        if area > f.area { f.area = area; f.best = h as isize; }
+        1
+    }
+    let mut f = Found { pids: pids.to_vec(), best: 0, area: -1 };
+    if f.pids.is_empty() { return None; }
+    unsafe { EnumWindows(Some(each), &mut f as *mut Found as LPARAM); }
+    if f.best != 0 { Some(f.best) } else { top_windows_for_pids(pids).into_iter().next() }
+}
+
 /// Start playback in a freshly running app that has never published a media session:
-/// briefly focus its window, press K (Yandex Music's play/pause hotkey) and give
+/// briefly focus its main window, press K (Yandex Music's play/pause hotkey) and give
 /// focus back to the game. Used once per fresh app run; link.rs never calls it
 /// when an existing session merely flickers between tracks.
 pub fn poke_source(id: &str) -> bool {
     let pids = source_pids_for(id);
     if pids.is_empty() { return false; }
-    let wins = top_windows_for_pids(&pids);
-    let Some(&win) = wins.first() else { return false };
+    let Some(win) = main_window_for_pids(&pids) else { return false };
     let game = game_window();
     if !set_foreground(win) { restore_game_focus(); return false; }
     std::thread::sleep(std::time::Duration::from_millis(220));
