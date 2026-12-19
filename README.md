@@ -1,4 +1,6 @@
-# VI Radio by vzlslvt
+# VI Radio
+
+**by vzlslvt**
 
 **Одна станция на колесе — все ваши медиаплееры.**
 

@@ -150,7 +150,7 @@ local function apply_state(payload: any)
     if sources_list ~= nil and not UI.is_open(page) then rebuild() end
 end
 
-page = UI.page({ title = "VI Radio by vzlslvt", tabs = {} })
+page = UI.page({ title = "VI Radio", tabs = {} })
 sources_list = page:add_tab({ name = "Menu", rows = {} })
 settings_list = page:add_tab({ name = "Settings", rows = {} })
 help_list = page:add_tab({ name = "Help", rows = {} })
