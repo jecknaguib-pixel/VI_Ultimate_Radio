@@ -4,7 +4,7 @@
 
 [Русский](README.ru.md)
 
-One radio station in **6 / VI** for any player on your PC: Yandex Music, Spotify, browsers and local players.
+One radio station in **6 / VI** for Yandex Music, Spotify, Apple Music, Deezer, Tidal, VK Music, Twitch, Microsoft Edge, Google Chrome, Firefox, Opera, Brave, Yandex Browser, Vivaldi, Windows Media Player, AIMP, foobar2000, MusicBee, VLC, MPC-HC, MPC-BE, PotPlayer, Winamp and custom players — all through one station on the radio wheel.
 
 ## Requirements
 
@@ -40,9 +40,11 @@ The **F8** menu has three tabs:
 
 ## Sources
 
-- **Desktop:** `yandex`, `spotify`, `apple`, `deezer`, `tidal`, `vk`, `twitch`.
-- **Browsers:** `edge`, `chrome`, `firefox`, `opera`, `brave`, `yandexbrowser`, `vivaldi` — SoundCloud, YouTube Music, VK and any web player.
-- **Local players:** `wmp`, `aimp`, `foobar`, `musicbee`, `vlc`, `mpc-hc`, `mpc-be`, `potplayer`, `winamp` — MP3, FLAC and other formats the player exposes to Windows media controls (SMTC).
+Built-in sources (use the ID in `source` / `source_order` or `custom_sources`, or pick the player in the F8 menu):
+
+- **Desktop apps:** Yandex Music (`yandex`), Spotify (`spotify`), Apple Music (`apple`), Deezer (`deezer`), Tidal (`tidal`), VK Music (`vk`), Twitch (`twitch`).
+- **Browsers:** Microsoft Edge (`edge`), Google Chrome (`chrome`), Firefox (`firefox`), Opera (`opera`), Brave (`brave`), Yandex Browser (`yandexbrowser`), Vivaldi (`vivaldi`). Any web player works through its browser: SoundCloud, YouTube Music, VK and others.
+- **Local players:** Windows Media Player (`wmp`), AIMP (`aimp`), foobar2000 (`foobar`), MusicBee (`musicbee`), VLC (`vlc`), MPC-HC (`mpc-hc`), MPC-BE (`mpc-be`), PotPlayer (`potplayer`), Winamp (`winamp`). MP3, FLAC and other formats the player exposes to Windows media controls (SMTC).
 
 Pick a source manually or use `source = "auto"` (priority comes from `source_order`). If your player is not listed, add it in `vi_ultimate_radio.toml`:
 

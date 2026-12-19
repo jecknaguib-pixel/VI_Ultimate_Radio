@@ -4,7 +4,7 @@
 
 [English](README.md)
 
-Одна станция на радио в **6 / VI** для любого плеера на ПК: Яндекс Музыка, Spotify, браузеры и локальные плееры.
+Одна станция на радио в **6 / VI** для Яндекс Музыки, Spotify, Apple Music, Deezer, Tidal, VK Музыки, Twitch, Microsoft Edge, Google Chrome, Firefox, Opera, Brave, Яндекс Браузера, Vivaldi, Windows Media Player, AIMP, foobar2000, MusicBee, VLC, MPC-HC, MPC-BE, PotPlayer, Winamp и своих источников через `custom_sources` — всё через одну станцию на колесе радио.
 
 ## Требования
 
@@ -40,9 +40,11 @@
 
 ## Источники
 
-- **Десктоп:** `yandex`, `spotify`, `apple`, `deezer`, `tidal`, `vk`, `twitch`.
-- **Браузеры:** `edge`, `chrome`, `firefox`, `opera`, `brave`, `yandexbrowser`, `vivaldi` — SoundCloud, YouTube Music, VK и любой веб-плеер.
-- **Локальные плееры:** `wmp`, `aimp`, `foobar`, `musicbee`, `vlc`, `mpc-hc`, `mpc-be`, `potplayer`, `winamp` — MP3, FLAC и другие форматы, которые плеер отдаёт в медиасессию Windows (SMTC).
+Встроенные источники (ID используется в `source` / `source_order` или `custom_sources`, а также выбирается в меню F8):
+
+- **Десктопные приложения:** Яндекс Музыка (`yandex`), Spotify (`spotify`), Apple Music (`apple`), Deezer (`deezer`), Tidal (`tidal`), VK Музыка (`vk`), Twitch (`twitch`).
+- **Браузеры:** Microsoft Edge (`edge`), Google Chrome (`chrome`), Firefox (`firefox`), Opera (`opera`), Brave (`brave`), Яндекс Браузер (`yandexbrowser`), Vivaldi (`vivaldi`). Через браузер работают SoundCloud, YouTube Music, VK и любой другой веб-плеер.
+- **Локальные плееры:** Windows Media Player (`wmp`), AIMP (`aimp`), foobar2000 (`foobar`), MusicBee (`musicbee`), VLC (`vlc`), MPC-HC (`mpc-hc`), MPC-BE (`mpc-be`), PotPlayer (`potplayer`), Winamp (`winamp`). MP3, FLAC и другие форматы, которые плеер отдаёт в медиасессию Windows (SMTC).
 
 Выбор источника — вручную или `source = "auto"` (приоритет — `source_order`). Если плеера нет в списке, добавьте его в `vi_ultimate_radio.toml`:
 
