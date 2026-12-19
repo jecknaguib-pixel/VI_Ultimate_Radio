@@ -29,8 +29,10 @@
 | Действие | Клавиатура | Геймпад |
 | --- | --- | --- |
 | Меню VI Ultimate Radio | **F8** (`gui_hotkey`) | **LB + D-pad вверх** (`gui_pad`) |
-| Громкость станции | **Ctrl + ↑ / Ctrl + ↓**, шаг 5% (с повтором) | Удерживать меню радио (D-pad влево; в машине также Q / CapsLock, пешком ←) + **LT / RT**, шаг 10% |
+| Громкость станции | **Ctrl + ↑ / Ctrl + ↓** — нажатие: шаг 5%; удержание 0.5 с: плавное изменение (0–100 за 2.5 с) | Удерживать меню радио (D-pad влево; в машине также Q / CapsLock, пешком ←) + **LT / RT** — та же механика нажатия/удержания |
 | Следующий / предыдущий трек в меню радио | — | Удерживать **D-pad влево** + **B / X** (XInput) или **Circle / Square** (DualSense, DualShock 4) |
+
+При изменении громкости внизу экрана ненадолго появляется небольшая полоска индикатора в стиле игры.
 
 В меню **F8** три вкладки:
 
@@ -83,7 +85,7 @@ custom_sources = "myplayer|My Player|myplayer.exe|myplayer"
 ```toml
 source = "auto"                 # auto | yandex | spotify | edge | chrome | ... | aimp | wmp
 source_order = "yandex,spotify,edge,chrome,firefox,opera,brave,yandexbrowser,vivaldi,apple,deezer,tidal,vk,twitch,wmp,aimp,foobar,musicbee,vlc,mpc-hc,mpc-be,potplayer,winamp"
-station_name = "VI Ultimate Radio"
+station_name = "VZLSLVT RADIO"
 gui_hotkey = "F8"               # клавиша меню (F3..F12)
 gui_pad = "LB+DPAD_UP"          # комбинация геймпада (OFF отключает)
 autostart = true

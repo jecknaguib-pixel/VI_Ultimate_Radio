@@ -285,6 +285,21 @@ pub fn state_json(title: &str, artist: &str, status: &str) -> String {
         sources)
 }
 
+/// Emit the volume event for the context being changed (`car` or on foot); the Luau HUD shows a small game-style
+/// volume bar when it arrives. The F8 state is also refreshed so the menu's sliders/readout stay current.
+pub fn emit_volume_event_for(car: bool) {
+    if has_host() {
+        let json = format!(
+            "{{\"volume\":{},\"vol_car\":{},\"vol_portable\":{},\"context\":\"{}\",\"in_car\":{}}}",
+            crate::volume::level(car),
+            crate::volume::level(true),
+            crate::volume::level(false),
+            if car { "car" } else { "on_foot" },
+            if crate::volume::in_car() { "true" } else { "false" });
+        emit("viradio:volume", &json);
+    }
+}
+
 /// Emit when the state changed, or at least every 2 s while a host exists.
 pub fn emit_state_if_changed(title: &str, artist: &str, status: &str) {
     if !has_host() { return; }

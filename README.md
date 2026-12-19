@@ -29,8 +29,10 @@ Station volume starts at 100% for both car and on foot; the two levels are saved
 | Action | Keyboard | Gamepad |
 | --- | --- | --- |
 | VI Ultimate Radio menu | **F8** (`gui_hotkey`) | **LB + D-pad Up** (`gui_pad`) |
-| Station volume | **Ctrl + ↑ / Ctrl + ↓**, 5% per step (hold to repeat) | Hold the radio wheel open (D-pad Left; in a car also Q / CapsLock, on foot ←) + **LT / RT**, 10% per step |
+| Station volume | **Ctrl + ↑ / Ctrl + ↓** — tap: 5% step; hold 0.5 s: smooth sweep (0–100 in 2.5 s) | Hold the radio wheel open (D-pad Left; in a car also Q / CapsLock, on foot ←) + **LT / RT** — same tap / hold mechanics |
 | Next / previous track on the radio wheel | — | Hold **D-pad Left** + **B / X** (XInput) or **Circle / Square** (DualSense, DualShock 4) |
+
+Changing the volume briefly shows a small game-style volume bar at the bottom of the screen.
 
 The **F8** menu has three tabs:
 
@@ -83,7 +85,7 @@ Separate several custom sources with `;`. The player then appears in the **Custo
 ```toml
 source = "auto"                 # auto | yandex | spotify | edge | chrome | ... | aimp | wmp
 source_order = "yandex,spotify,edge,chrome,firefox,opera,brave,yandexbrowser,vivaldi,apple,deezer,tidal,vk,twitch,wmp,aimp,foobar,musicbee,vlc,mpc-hc,mpc-be,potplayer,winamp"
-station_name = "VI Ultimate Radio"
+station_name = "VZLSLVT RADIO"
 gui_hotkey = "F8"               # menu key (F3..F12)
 gui_pad = "LB+DPAD_UP"          # gamepad combo (OFF disables)
 autostart = true

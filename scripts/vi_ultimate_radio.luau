@@ -3,12 +3,13 @@
 -- The native vi_ultimate_radio.asi publishes viradio:state and accepts viradio:cmd.
 
 local UI = require("ui_kit")
+local Draw = require("ui_kit_draw")
 
 local state = {
     source = "",
     label = "",
     mode = "auto",
-    station = "VI Ultimate Radio",
+    station = "VZLSLVT RADIO",
     title = "",
     artist = "",
     status = "idle",
@@ -121,11 +122,11 @@ local function build_settings_rows(): { any }
     end))
     table.insert(rows, UI.header("Station volume"))
     table.insert(rows, UI.slider("Volume in a car", { min = 0, max = 100, step = 5, value = state.vol_car or 100, format = "%d%%",
-        desc = "Station volume while in a vehicle. Also Ctrl+Up / Ctrl+Down (5%), or hold the radio wheel and press LT / RT (10%)." }, function(v)
+        desc = "Station volume while in a vehicle. Tap Ctrl+Up / Ctrl+Down for 5%; hold for 0.5 s for a smooth sweep (0-100 in 2.5 s). On a gamepad hold the radio wheel and use LT / RT the same way." }, function(v)
         send({ cmd = "volume", car = true, value = tostring(math.floor(v)) })
     end))
     table.insert(rows, UI.slider("Volume on foot", { min = 0, max = 100, step = 5, value = state.vol_portable or 100, format = "%d%%",
-        desc = "Station volume outside a vehicle. Also Ctrl+Up / Ctrl+Down (5%), or hold the radio wheel and press LT / RT (10%)." }, function(v)
+        desc = "Station volume outside a vehicle. Tap Ctrl+Up / Ctrl+Down for 5%; hold for 0.5 s for a smooth sweep (0-100 in 2.5 s). On a gamepad hold the radio wheel and use LT / RT the same way." }, function(v)
         send({ cmd = "volume", car = false, value = tostring(math.floor(v)) })
     end))
     table.insert(rows, UI.info("Config file", "plugins/vi_ultimate_radio.toml"))
@@ -155,7 +156,7 @@ local function build_help_rows(): { any }
         "When you pick another source, the previous player is paused first, then the new one starts and is captured immediately."))
     table.insert(rows, UI.header("Volume"))
     table.insert(rows, help_topic("Station volume",
-        "The station has its own volume, 0-100%, separate for a car and for on foot, and saved between sessions.\n\nKeyboard: Ctrl+Up / Ctrl+Down (5% per step, hold to repeat).\nGamepad: hold the radio wheel (d-pad left; Q or CapsLock in a car, Left on foot) and press LT / RT (10% per step).\n\nBoth levels are also in Settings."))
+        "The station has its own volume, 0-100%, separate for a car and for on foot, and saved between sessions.\n\nKeyboard: Ctrl+Up / Ctrl+Down — tap for a 5% step; hold for 0.5 s to start a smooth sweep (0-100 in 2.5 s).\nGamepad: hold the radio wheel (d-pad left; Q or CapsLock in a car, Left on foot) and use LT / RT the same way.\n\nBoth levels are also in Settings. A small bar appears at the bottom while the volume changes."))
     return rows
 end
 
@@ -195,10 +196,42 @@ settings_list = page:add_tab({ name = "Settings", rows = {} })
 help_list = page:add_tab({ name = "Help", rows = {} })
 rebuild()
 
+local volume_bar = { value = 100, alpha = 0, show_until = -1, time = 0 }
+
+local function apply_volume_event(payload: any)
+    if type(payload) ~= "table" then return end
+    local v = tonumber(payload.volume)
+    if v == nil then return end
+    v = math.clamp(v, 0, 100)
+    volume_bar.value = v
+    volume_bar.show_until = volume_bar.time + 1.5
+    state.volume = math.floor(v)
+    local vc = tonumber(payload.vol_car)
+    if vc ~= nil then state.vol_car = math.floor(vc) end
+    local vp = tonumber(payload.vol_portable)
+    if vp ~= nil then state.vol_portable = math.floor(vp) end
+end
+
 if type(vise) == "table" and type(vise.events) == "table" and type(vise.events.on) == "function" then
     vise.events.on("viradio:state", apply_state)
+    vise.events.on("viradio:volume", apply_volume_event)
 end
 send({ cmd = "emit" })
+
+-- Small game-style volume bar at the bottom of the screen while the station volume changes.
+UI.hud(function(dt: number)
+    volume_bar.time += dt
+    local target = if volume_bar.time <= volume_bar.show_until then 1 else 0
+    volume_bar.alpha += (target - volume_bar.alpha) * math.min(1, dt * 10)
+    if volume_bar.alpha <= 0.01 then return end
+    local w, h = 260, 40
+    local x, y = UI.anchor("bottom", w, h, 72)
+    Draw.set_alpha(volume_bar.alpha)
+    Draw.rect(x, y, w, h, { 32, 32, 44, 0.82 })
+    Draw.rect(x, y, 4, h, { 253, 138, 180, 1 })
+    UI.bar(x + 16, y + (h - 8) / 2, w - 32, volume_bar.value / 100, { height = 8 })
+    Draw.set_alpha(1)
+end)
 
 local function pad_down(combo: string): boolean
     if combo == nil or combo == "" or combo == "OFF" then return false end

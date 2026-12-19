@@ -6,10 +6,12 @@
 //! from their HID reports (hidpad.rs). link.rs acts on a press only while the game plays our station.
 //! `controller_skip = false` in vi_ultimate_radio.toml turns the skip off.
 //!
-//! Station volume (`station_volume = true`, default): Ctrl+Up / Ctrl+Down change the current context's level by 5%
-//! (hold to repeat); LT/RT change it by 10% while the radio wheel is held open (controller d-pad left, or the
-//! keyboard wheel hold keys used by the game: Q / CapsLock in a car, Left on foot). Levels are kept per context
-//! (car / on foot) by volume.rs, which also applies the gain and saves the files. The game sees the buttons too.
+//! Station volume (`station_volume = true`, default): Ctrl+Up / Ctrl+Down (any time in the game) and LT/RT (while
+//! the radio wheel is held open: controller d-pad left, or the keyboard wheel hold keys Q / CapsLock in a car, Left
+//! on foot) change the current context's level. A tap applies a 5% step for precise adjustment; holding for 0.5 s
+//! starts a smooth Windows-style ramp (the remaining 95% takes 2.5 s, so 0..100 takes 2.5 s after the offset) until
+//! released. Levels are kept per context (car / on foot) by volume.rs, which also applies the gain and saves the
+//! files. The game sees the buttons too.
 
 use crate::log;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,12 +38,13 @@ const POLL: Duration = Duration::from_millis(10);
 const SCAN: Duration = Duration::from_secs(2);
 
 const TRIGGER_THRESHOLD: u8 = 64;
-const PAD_VOLUME_STEP: u8 = 10;
-const KEY_VOLUME_STEP: u8 = 5;
-const VOLUME_HOLD: Duration = Duration::from_millis(300);
-const VOLUME_REPEAT: Duration = Duration::from_millis(100);
-const KEY_VOLUME_HOLD: Duration = Duration::from_millis(350);
-const KEY_VOLUME_REPEAT: Duration = Duration::from_millis(110);
+/// Per tap / trigger press: one 5% step for precise adjustment.
+const TAP_STEP: u8 = 5;
+/// Holding starts the smooth ramp after this offset (like the Windows volume keys).
+const HOLD_DELAY: Duration = Duration::from_millis(500);
+/// Holding ramp speed: after the immediate 5% tap, the remaining 95% takes 2.5 s (38% per second), so a full
+/// 0..100 sweep takes 2.5 s after the 0.5 s offset.
+const RAMP_RATE: f32 = 38.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Skip { Next, Previous }
@@ -153,103 +156,122 @@ fn note(last: u16, now: u16, front: bool) {
 
 /// Trigger + keyboard state for station volume; polls one reading per pad thread loop.
 #[derive(Default)]
+/// Station volume hold state: a press applies one small tap step; after HOLD_DELAY the level ramps smoothly at
+/// RAMP_RATE percent per second (0..100 in 2.5 s) until released. The file is saved once when the hold ends.
+struct Hold {
+    dir: i8,
+    who_up: &'static str,
+    who_down: &'static str,
+    pressed_at: Option<Instant>,
+    ramp_started: Option<Instant>,
+    ramp_base: f32,
+    last_level: u8,
+    start_level: u8,
+}
+
+impl Hold {
+    const fn new(who_up: &'static str, who_down: &'static str) -> Self {
+        Hold { dir: 0, who_up, who_down, pressed_at: None, ramp_started: None, ramp_base: 0.0, last_level: 0, start_level: 0 }
+    }
+
+    fn finish(&mut self) {
+        if self.dir != 0 && self.ramp_started.is_some() {
+            let who = if self.dir > 0 { self.who_up } else { self.who_down };
+            crate::volume::finish_hold(who, self.start_level);
+        }
+        self.dir = 0;
+        self.pressed_at = None;
+        self.ramp_started = None;
+    }
+
+    fn set_dir(&mut self, dir: i8, now: Instant) {
+        if dir == self.dir { return; }
+        self.finish();
+        self.dir = dir;
+        if dir != 0 {
+            let who = if dir > 0 { self.who_up } else { self.who_down };
+            let start = crate::volume::current();
+            crate::volume::change(dir > 0, TAP_STEP, who);
+            let level = crate::volume::current();
+            self.start_level = start;
+            self.last_level = level;
+            self.pressed_at = Some(now);
+            self.ramp_started = None;
+        }
+    }
+
+    fn poll(&mut self, dir: i8, now: Instant) {
+        if dir != self.dir { self.set_dir(dir, now); }
+        if dir == 0 { return; }
+        let Some(pressed) = self.pressed_at else { return; };
+        if now.duration_since(pressed) < HOLD_DELAY { return; }
+        let ramp_start = match self.ramp_started {
+            Some(t) => t,
+            None => {
+                self.ramp_base = crate::volume::current() as f32;
+                self.ramp_started = Some(now);
+                now
+            }
+        };
+        let elapsed = now.duration_since(ramp_start).as_secs_f32();
+        let target = (self.ramp_base + dir as f32 * RAMP_RATE * elapsed).clamp(0.0, 100.0);
+        let level = target.round() as u8;
+        if level != self.last_level {
+            crate::volume::set_live(level);
+            self.last_level = level;
+        }
+    }
+}
+
 struct VolumeKeys {
-    prev: Sample,
-    have_prev: bool,
-    lt_repeat: Option<Instant>,
-    rt_repeat: Option<Instant>,
-    key_up_prev: bool,
-    key_down_prev: bool,
-    key_up_repeat: Option<Instant>,
-    key_down_repeat: Option<Instant>,
+    key_hold: Hold,
+    pad_hold: Hold,
+    suppress_lt: bool,
+    suppress_rt: bool,
+}
+
+impl Default for VolumeKeys {
+    fn default() -> Self {
+        VolumeKeys { key_hold: Hold::new("Ctrl+Up", "Ctrl+Down"), pad_hold: Hold::new("RT", "LT"),
+                     suppress_lt: false, suppress_rt: false }
+    }
 }
 
 impl VolumeKeys {
     fn poll(&mut self, cur: Sample, front: bool, baseline: bool, now: Instant) {
         if !VOLUME_ENABLED.load(Ordering::Relaxed) {
-            self.lt_repeat = None;
-            self.rt_repeat = None;
-            self.key_up_prev = false;
-            self.key_down_prev = false;
-            self.key_up_repeat = None;
-            self.key_down_repeat = None;
-            self.prev = cur;
-            self.have_prev = true;
+            self.key_hold.set_dir(0, now);
+            self.pad_hold.set_dir(0, now);
+            self.suppress_lt = false;
+            self.suppress_rt = false;
             return;
         }
-        if baseline || !self.have_prev {
-            self.prev = cur;
-            self.have_prev = true;
-            self.lt_repeat = None;
-            self.rt_repeat = None;
-        } else {
-            // Radio wheel held open: controller d-pad left, or the game's keyboard wheel hold keys for the context.
-            let in_car = crate::volume::in_car();
-            let radio_key = cur.buttons & DPAD_LEFT != 0
-                || if in_car { key_down(VK_Q) || key_down(VK_CAPITAL) } else { key_down(VK_LEFT) };
-            let active = front && crate::image_base() != 0 && radio_key;
-            let now_lt = cur.lt >= TRIGGER_THRESHOLD;
-            let now_rt = cur.rt >= TRIGGER_THRESHOLD;
-            if !active || (now_lt && now_rt) {
-                self.lt_repeat = None;
-                self.rt_repeat = None;
-            } else {
-                if !now_lt { self.lt_repeat = None; }
-                if !now_rt { self.rt_repeat = None; }
-                let was_lt = self.prev.lt >= TRIGGER_THRESHOLD;
-                let was_rt = self.prev.rt >= TRIGGER_THRESHOLD;
-                if now_lt && !was_lt && !now_rt {
-                    if crate::volume::change(false, PAD_VOLUME_STEP, "LT") { self.lt_repeat = Some(now + VOLUME_HOLD); }
-                } else if now_rt && !was_rt && !now_lt {
-                    if crate::volume::change(true, PAD_VOLUME_STEP, "RT") { self.rt_repeat = Some(now + VOLUME_HOLD); }
-                } else if now_lt && !now_rt {
-                    if let Some(at) = self.lt_repeat {
-                        if now >= at {
-                            if crate::volume::change(false, PAD_VOLUME_STEP, "LT") { self.lt_repeat = Some(now + VOLUME_REPEAT); }
-                            else { self.lt_repeat = None; }
-                        }
-                    }
-                } else if now_rt && !now_lt {
-                    if let Some(at) = self.rt_repeat {
-                        if now >= at {
-                            if crate::volume::change(true, PAD_VOLUME_STEP, "RT") { self.rt_repeat = Some(now + VOLUME_REPEAT); }
-                            else { self.rt_repeat = None; }
-                        }
-                    }
-                }
-            }
-            self.prev = cur;
+        // Controller triggers: tap = TAP_STEP; hold = smooth ramp after HOLD_DELAY. Only while the radio wheel is
+        // held open (controller D-pad left, or the game's keyboard wheel hold keys for the current context).
+        if baseline {
+            // A trigger already down when a controller connects is not a new press until released.
+            self.suppress_lt = cur.lt >= TRIGGER_THRESHOLD;
+            self.suppress_rt = cur.rt >= TRIGGER_THRESHOLD;
         }
-        // Ctrl+Up / Ctrl+Down: station volume 5% per step, hold to repeat, any time in the game.
+        if cur.lt < TRIGGER_THRESHOLD { self.suppress_lt = false; }
+        if cur.rt < TRIGGER_THRESHOLD { self.suppress_rt = false; }
+        let in_car = crate::volume::in_car();
+        let radio_key = cur.buttons & DPAD_LEFT != 0
+            || if in_car { key_down(VK_Q) || key_down(VK_CAPITAL) } else { key_down(VK_LEFT) };
+        let active = front && crate::image_base() != 0 && radio_key;
+        let lt_down = cur.lt >= TRIGGER_THRESHOLD && !self.suppress_lt;
+        let rt_down = cur.rt >= TRIGGER_THRESHOLD && !self.suppress_rt;
+        let pad_dir = if active && !(lt_down && rt_down) {
+            if lt_down { -1 } else if rt_down { 1 } else { 0 }
+        } else { 0 };
+        self.pad_hold.poll(pad_dir, now);
+
+        // Keyboard Ctrl+Up / Ctrl+Down: same mechanics, any time in the game.
         let ctrl = key_down(VK_CONTROL);
         let up = front && ctrl && key_down(VK_UP);
         let down = front && ctrl && key_down(VK_DOWN);
-        if !up { self.key_up_repeat = None; }
-        if !down { self.key_down_repeat = None; }
-        if up && down {
-            self.key_up_repeat = None;
-            self.key_down_repeat = None;
-        } else if up && !self.key_up_prev {
-            if crate::volume::change(true, KEY_VOLUME_STEP, "Ctrl+Up") { self.key_up_repeat = Some(now + KEY_VOLUME_HOLD); }
-        } else if down && !self.key_down_prev {
-            if crate::volume::change(false, KEY_VOLUME_STEP, "Ctrl+Down") { self.key_down_repeat = Some(now + KEY_VOLUME_HOLD); }
-        } else if up {
-            if let Some(at) = self.key_up_repeat {
-                if now >= at {
-                    if crate::volume::change(true, KEY_VOLUME_STEP, "Ctrl+Up") { self.key_up_repeat = Some(now + KEY_VOLUME_REPEAT); }
-                    else { self.key_up_repeat = None; }
-                }
-            }
-        } else if down {
-            if let Some(at) = self.key_down_repeat {
-                if now >= at {
-                    if crate::volume::change(false, KEY_VOLUME_STEP, "Ctrl+Down") { self.key_down_repeat = Some(now + KEY_VOLUME_REPEAT); }
-                    else { self.key_down_repeat = None; }
-                }
-            }
-        }
-        self.key_up_prev = up;
-        self.key_down_prev = down;
+        let key_dir = if up && !down { 1 } else if down && !up { -1 } else { 0 };
+        self.key_hold.poll(key_dir, now);
     }
 }
 
@@ -261,8 +283,8 @@ fn run() {
         log("pad: a DualSense or DualShock 4: hold d-pad left and press Circle = next song, Square = previous");
     }
     if VOLUME_ENABLED.load(Ordering::Relaxed) {
-        log("volume: Ctrl+Up / Ctrl+Down = station volume (5%, hold to repeat)");
-        log("volume: hold the radio wheel (d-pad left; Q/CapsLock in a car, Left on foot) + LT/RT = station volume (10%)");
+        log("volume: Ctrl+Up / Ctrl+Down = station volume (tap 5%; hold 0.5 s then smooth, 0-100 in 2.5 s)");
+        log("volume: hold the radio wheel (d-pad left; Q/CapsLock in a car, Left on foot) + LT/RT = station volume (tap 5%, hold to sweep)");
     }
     let mut last = [Sample::default(); 4];
     let mut connected = [false; 4];

@@ -82,22 +82,56 @@ pub fn station_gain() -> f32 { f32::from_bits(GAIN.load(Ordering::Relaxed)) }
 pub fn set_level(car: bool, level: u8) -> bool {
     let v = level.min(100);
     let prev = if car { CAR.swap(v, Ordering::SeqCst) } else { PORTABLE.swap(v, Ordering::SeqCst) };
+    if prev == v { return false; }
     update_gain();
-    if prev != v && !save_level(car, v) {
+    crate::vise_bridge::emit_volume_event_for(car);
+    if !save_level(car, v) {
         crate::log(&format!("volume: could not save {} ({}%)", file_name(car), v));
     }
-    prev != v
+    true
 }
 
-/// One volume step in the current context (clamped 0..100). Logs the change.
+/// Live update during a held volume key: changes the current context's level and gain without logging or writing
+/// the file (the file is saved when the hold ends). Returns true if the level changed.
+pub fn set_live(level: u8) -> bool {
+    let car = in_car();
+    let v = level.min(100);
+    let prev = if car { CAR.swap(v, Ordering::SeqCst) } else { PORTABLE.swap(v, Ordering::SeqCst) };
+    if prev == v { return false; }
+    update_gain();
+    crate::vise_bridge::emit_volume_event_for(car);
+    true
+}
+
+/// Save the current context's level to its file.
+pub fn save_current() -> bool {
+    let car = in_car();
+    let v = level(car);
+    let ok = save_level(car, v);
+    if !ok { crate::log(&format!("volume: could not save {} ({}%)", file_name(car), v)); }
+    ok
+}
+
+/// One volume tap step in the current context (clamped 0..100). Logs the change.
 pub fn change(up: bool, step: u8, who: &str) -> bool {
     let car = in_car();
     let old = level(car);
     let new = if up { old.saturating_add(step).min(100) } else { old.saturating_sub(step) };
     if new == old { return false; }
-    set_level(car, new);
+    if !set_level(car, new) { return false; }
     crate::log(&format!("volume: {who} station volume {old}% -> {new}% ({})", if car { "car" } else { "on foot" }));
     true
+}
+
+/// Finish a held volume change: save the level and log the final value. Returns the final level.
+pub fn finish_hold(who: &str, start: u8) -> u8 {
+    let end = current();
+    let _ = save_current();
+    if end != start {
+        crate::log(&format!("volume: {who} hold station volume {start}% -> {end}% ({})",
+            if in_car() { "car" } else { "on foot" }));
+    }
+    end
 }
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ source = "auto"
 source_order = "yandex,spotify,edge,chrome,firefox,opera,brave,yandexbrowser,vivaldi,apple,deezer,tidal,vk,twitch,wmp,aimp,foobar,musicbee,vlc,mpc-hc,mpc-be,potplayer,winamp"
 
 # Station name on the radio wheel and in the menu.
-station_name = "VI Ultimate Radio"
+station_name = "VZLSLVT RADIO"
 
 # In-game menu hotkey (F8 by default; F10 is commonly used by other menus).
 gui_hotkey = "F8"
@@ -35,8 +35,9 @@ controller_skip = true
 album_art = false
 
 # Station volume control (0-100%, default 100% for both, car and on foot saved separately):
-#   Ctrl+Up / Ctrl+Down        5% per step (hold to repeat)
-#   hold radio wheel + LT/RT  10% per step
+#   tap 5% per press for precise steps
+#   hold 0.5 s for a smooth Windows-style sweep (0-100 in 2.5 s)
+#   Ctrl+Up / Ctrl+Down, or hold the radio wheel + LT/RT on a gamepad
 # The two levels are also in the F8 menu (Settings) and saved next to the DLL.
 station_volume = true
 

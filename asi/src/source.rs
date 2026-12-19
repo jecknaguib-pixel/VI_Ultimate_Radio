@@ -202,7 +202,7 @@ pub fn config_num(key: &str) -> Option<f64> {
 pub fn station_name() -> String {
     config_value("station_name")
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "VI Ultimate Radio".to_string())
+        .unwrap_or_else(|| "VZLSLVT RADIO".to_string())
 }
 
 pub fn init() {
@@ -789,10 +789,10 @@ mod tests {
 
     #[test]
     fn config_reads_values_and_comments() {
-        let t = "# c\nsource = \"auto\"\nautostart = true\npause_on_start=false # x\nstation_name = 'VI Ultimate Radio'\n";
+        let t = "# c\nsource = \"auto\"\nautostart = true\npause_on_start=false # x\nstation_name = 'VZLSLVT RADIO'\n";
         assert_eq!(value_in(t, "source").as_deref(), Some("auto"));
         assert_eq!(value_in(t, "pause_on_start").as_deref(), Some("false"));
-        assert_eq!(value_in(t, "station_name").as_deref(), Some("VI Ultimate Radio"));
+        assert_eq!(value_in(t, "station_name").as_deref(), Some("VZLSLVT RADIO"));
     }
 
     #[test]
