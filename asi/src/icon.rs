@@ -556,7 +556,7 @@ mod tests {
         assert_eq!(format!("{:x}", Sha256::digest(&built_in)),
             "886e1e04b50fd799b967686306ab2333c5b7b9b0e798d0cf09b6e8de6a61a170",
             "embedded decoder must preserve the VI Radio icon byte for byte");
-        assert!(built_in.iter().skip(3).step_by(4).any(|&a| a < 255), "icon transparency is preserved");
+        assert!(built_in.iter().skip(3).step_by(4).all(|&a| a == 255), "VI Radio icon is fully opaque");
         let custom = vec![37; PIXELS];
         std::fs::write(&path, &custom).unwrap();
         assert_eq!(load_pixels(&path).unwrap(), custom, "valid custom icon wins unchanged");
