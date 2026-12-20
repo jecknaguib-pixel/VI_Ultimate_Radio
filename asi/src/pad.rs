@@ -61,6 +61,12 @@ static STOP: AtomicBool = AtomicBool::new(false);
 static SKIP_ENABLED: AtomicBool = AtomicBool::new(true);
 static KEYBOARD_SKIP_ENABLED: AtomicBool = AtomicBool::new(true);
 static VOLUME_ENABLED: AtomicBool = AtomicBool::new(true);
+/// The radio wheel hold (D-pad left, or the keyboard wheel key for the current context) is down while the
+/// game window is in front: the HUD volume bar follows this (link.rs turns changes into viradio:wheel events).
+static WHEEL_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// True while the player holds the radio wheel open (same condition the LT/RT volume uses).
+pub fn radio_wheel_open() -> bool { WHEEL_OPEN.load(Ordering::Relaxed) }
 static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 static PRESSES: Mutex<Vec<(Instant, Skip)>> = Mutex::new(Vec::new());
 
@@ -278,6 +284,11 @@ impl VolumeKeys {
     }
 
     fn poll(&mut self, cur: Sample, front: bool, baseline: bool, now: Instant) {
+        let in_car = crate::volume::in_car();
+        let radio_key = cur.buttons & DPAD_LEFT != 0
+            || if in_car { key_down(VK_Q) || key_down(VK_CAPITAL) } else { key_down(VK_LEFT) };
+        let active = front && crate::image_base() != 0 && radio_key;
+        WHEEL_OPEN.store(active, Ordering::Relaxed);
         if !VOLUME_ENABLED.load(Ordering::Relaxed) {
             self.key_hold.set_dir(0, now);
             self.pad_hold.set_dir(0, now);
@@ -299,10 +310,6 @@ impl VolumeKeys {
         }
         track_trigger(&mut self.lt_down, &mut self.suppress_lt, cur.lt);
         track_trigger(&mut self.rt_down, &mut self.suppress_rt, cur.rt);
-        let in_car = crate::volume::in_car();
-        let radio_key = cur.buttons & DPAD_LEFT != 0
-            || if in_car { key_down(VK_Q) || key_down(VK_CAPITAL) } else { key_down(VK_LEFT) };
-        let active = front && crate::image_base() != 0 && radio_key;
         self.note_wheel_state(active);
         let lt_down = self.lt_down && !self.suppress_lt;
         let rt_down = self.rt_down && !self.suppress_rt;

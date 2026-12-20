@@ -3,20 +3,21 @@
 //! and `vi_ultimate_radio_portable_level.txt` next to the DLL. Fresh installs
 //! start at 100% for both contexts.
 //!
-//! The audio block we feed into the game is multiplied by the current
-//! context's level (`inject.rs`, `station_gain`), on top of `volume_db` and
-//! the game's own radio volume. Input (pad.rs): Ctrl+Up/Down changes the current
+//! The audio block we feed into the game is multiplied by the portable level when
+//! on foot (or the car level while our station is heard from the remembered car
+//! radio), while every radio emitter in the player's own car — native stations too —
+//! gets the car level in cargain.rs (the game's own per-emitter stream gain is
+//! scaled, not its global radio setting). Both are on top of `volume_db` and the
+//! game's own radio volume. Input (pad.rs): Ctrl+Up/Down changes the current
 //! context by 5% (hold to repeat); LT/RT change it by 10% while the radio wheel
 //! is held open. The F8 menu's Settings sliders call `set_level` directly.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Once;
 
 static CAR: AtomicU8 = AtomicU8::new(100);
 static PORTABLE: AtomicU8 = AtomicU8::new(100);
 static IN_CAR: AtomicBool = AtomicBool::new(false);
-/// Linear amplitude gain for the current context (f32 bits), 1.0 = 100%.
-static GAIN: AtomicU32 = AtomicU32::new(0x3f80_0000);
 static INIT: Once = Once::new();
 
 fn parse_level(text: &str) -> Option<u8> {
@@ -37,11 +38,6 @@ fn save_level(car: bool, level: u8) -> bool {
     std::fs::write(crate::our_dir().join(file_name(car)), format!("{level}\n")).is_ok()
 }
 
-fn update_gain() {
-    let lvl = current() as f32 / 100.0;
-    GAIN.store(lvl.to_bits(), Ordering::SeqCst);
-}
-
 /// Load saved levels. Call once at start-up (after `source::init`).
 pub fn init() {
     INIT.call_once(|| {
@@ -49,7 +45,6 @@ pub fn init() {
         let portable = load_one("vi_ultimate_radio_portable_level.txt");
         CAR.store(car, Ordering::SeqCst);
         PORTABLE.store(portable, Ordering::SeqCst);
-        update_gain();
         // keep the files present so the current levels are easy to see and edit
         let _ = save_level(true, car);
         let _ = save_level(false, portable);
@@ -63,7 +58,6 @@ pub fn in_car() -> bool { IN_CAR.load(Ordering::SeqCst) }
 /// Follow the game's car / on-foot context (called from the link tick).
 pub fn set_in_car(car: bool) {
     if IN_CAR.swap(car, Ordering::SeqCst) != car {
-        update_gain();
         crate::log(&format!("volume: context = {} (station volume {}%)", if car { "car" } else { "on foot" }, current()));
     }
 }
@@ -75,15 +69,18 @@ pub fn level(car: bool) -> u8 {
 /// Level of the current context (car or on foot).
 pub fn current() -> u8 { level(in_car()) }
 
-/// Linear amplitude gain applied to our audio block; 1.0 at 100%.
-pub fn station_gain() -> f32 { f32::from_bits(GAIN.load(Ordering::Relaxed)) }
+/// Linear car-context level (0..1) regardless of the current context: used for the per-car radio emitter gain
+/// of every station (cargain.rs) while the player is in or left in the vehicle.
+pub fn car_gain() -> f32 { CAR.load(Ordering::Relaxed) as f32 / 100.0 }
 
-/// Set one context's level (0..100), save it and update the gain. True if changed.
+/// Linear portable (on foot) level (0..1).
+pub fn portable_gain() -> f32 { PORTABLE.load(Ordering::Relaxed) as f32 / 100.0 }
+
+/// Set one context's level (0..100), save it. True if changed.
 pub fn set_level(car: bool, level: u8) -> bool {
     let v = level.min(100);
     let prev = if car { CAR.swap(v, Ordering::SeqCst) } else { PORTABLE.swap(v, Ordering::SeqCst) };
     if prev == v { return false; }
-    update_gain();
     crate::vise_bridge::emit_volume_event_for(car);
     if !save_level(car, v) {
         crate::log(&format!("volume: could not save {} ({}%)", file_name(car), v));
@@ -91,14 +88,13 @@ pub fn set_level(car: bool, level: u8) -> bool {
     true
 }
 
-/// Live update during a held volume key: changes the current context's level and gain without logging or writing
+/// Live update during a held volume key: changes the current context's level without logging or writing
 /// the file (the file is saved when the hold ends). Returns true if the level changed.
 pub fn set_live(level: u8) -> bool {
     let car = in_car();
     let v = level.min(100);
     let prev = if car { CAR.swap(v, Ordering::SeqCst) } else { PORTABLE.swap(v, Ordering::SeqCst) };
     if prev == v { return false; }
-    update_gain();
     crate::vise_bridge::emit_volume_event_for(car);
     true
 }

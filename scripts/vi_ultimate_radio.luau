@@ -66,7 +66,7 @@ local help_list: any = nil
 
 local function build_sources_rows(): { any }
     local rows: { any } = {}
-    table.insert(rows, UI.info("Author", "by vzlslvt  -  0.2.3"))
+    table.insert(rows, UI.info("Author", "by vzlslvt  -  0.3.0"))
     table.insert(rows, UI.info(state.station or "VI Ultimate Radio", state.status or "idle"))
     table.insert(rows, UI.info("Source", (state.label or "not selected") .. (state.mode == "auto" and "  [auto]" or "")))
     table.insert(rows, UI.info("Volume", tostring(state.volume or 100) .. "%" .. (state.in_car and "  [car]" or "  [on foot]")))
@@ -107,7 +107,7 @@ end
 
 local function build_settings_rows(): { any }
     local rows: { any } = {}
-    table.insert(rows, UI.info("Author", "by vzlslvt  -  0.2.3"))
+    table.insert(rows, UI.info("Author", "by vzlslvt  -  0.3.0"))
     table.insert(rows, UI.toggle("Autostart player", state.autostart, function(v)
         send({ cmd = "set", key = "autostart", value = if v then "true" else "false" })
     end, { desc = "Start the selected app when the game starts, if it is not running. Desktop apps and local players are launched; browsers are never auto-launched. Playback begins only on first use." }))
@@ -121,12 +121,12 @@ local function build_settings_rows(): { any }
         send({ cmd = "set", key = "gui_pad", value = text })
     end))
     table.insert(rows, UI.header("Station volume"))
-    table.insert(rows, UI.slider("Volume in a car", { min = 0, max = 100, step = 5, value = state.vol_car or 100, format = "%d%%",
-        desc = "Station volume while in a vehicle. Tap Ctrl+Up / Ctrl+Down for 5%; hold for 0.5 s for a smooth sweep (0-100 in 2.5 s). On a gamepad hold the radio wheel and use LT / RT the same way." }, function(v)
+    table.insert(rows, UI.slider("Radio volume in a car", { min = 0, max = 100, step = 5, value = state.vol_car or 100, format = "%d%%",
+        desc = "Volume of every radio station heard in the player's own car, native stations included, and of the car radio left playing after you get out. Does not change the game's radio volume setting or NPC/world radios. Tap Ctrl+Up / Ctrl+Down for 5%; hold for 0.5 s for a smooth sweep (0-100 in 2.5 s). On a gamepad hold the radio wheel and use LT / RT the same way." }, function(v)
         send({ cmd = "volume", car = true, value = tostring(math.floor(v)) })
     end))
-    table.insert(rows, UI.slider("Volume on foot", { min = 0, max = 100, step = 5, value = state.vol_portable or 100, format = "%d%%",
-        desc = "Station volume outside a vehicle. Tap Ctrl+Up / Ctrl+Down for 5%; hold for 0.5 s for a smooth sweep (0-100 in 2.5 s). On a gamepad hold the radio wheel and use LT / RT the same way." }, function(v)
+    table.insert(rows, UI.slider("On-foot volume (this station)", { min = 0, max = 100, step = 5, value = state.vol_portable or 100, format = "%d%%",
+        desc = "VI Ultimate Radio station volume outside a vehicle when the car radio is not playing it. Tap Ctrl+Up / Ctrl+Down for 5%; hold for 0.5 s for a smooth sweep (0-100 in 2.5 s). On a gamepad hold the radio wheel and use LT / RT the same way." }, function(v)
         send({ cmd = "volume", car = false, value = tostring(math.floor(v)) })
     end))
     table.insert(rows, UI.info("Config file", "plugins/vi_ultimate_radio.toml"))
@@ -137,7 +137,7 @@ local function build_help_rows(): { any }
     local rows: { any } = {}
     table.insert(rows, UI.header("About"))
     table.insert(rows, help_topic("VI Ultimate Radio - by vzlslvt",
-        "One station on the radio wheel for every player on the PC.\n\nVersion 0.2.3."))
+        "One station on the radio wheel for every player on the PC.\n\nVersion 0.3.0."))
     table.insert(rows, UI.header("How to choose"))
     table.insert(rows, help_topic("Browsers",
         "For SoundCloud, YouTube Music, VK or any web player, choose the browser where it plays. The whole browser's audio is captured."))
@@ -158,7 +158,7 @@ local function build_help_rows(): { any }
         "When you pick another source, the previous player is paused first, then the new one starts and is captured immediately. The selected source is saved for future launches; a desktop app or local player is launched automatically at game start, browsers are never auto-launched."))
     table.insert(rows, UI.header("Volume"))
     table.insert(rows, help_topic("Station volume",
-        "The station has its own volume, 0-100%, separate for a car and for on foot, and saved between sessions.\n\nKeyboard: Ctrl+Up / Ctrl+Down - tap for a 5% step; hold for 0.5 s to start a smooth sweep (0-100 in 2.5 s).\nGamepad: hold the radio wheel (d-pad left; Q or CapsLock in a car, Left on foot) and use LT / RT the same way.\n\nBoth levels are also in Settings. A thin bar appears under the radio track-name panel while the volume changes."))
+        "Car level (0-100%): volume of every radio station heard in your own car, including the game's native stations, and of your car radio left playing after you get out. It does not change the game's radio volume setting and does not affect NPC cars or other radios in the world.\n\nOn-foot level (0-100%): VI Ultimate Radio station volume outside a vehicle when your car radio is not playing it.\n\nKeyboard: Ctrl+Up / Ctrl+Down - tap for a 5% step; hold for 0.5 s to start a smooth sweep (0-100 in 2.5 s).\nGamepad: hold the radio wheel (d-pad left; Q or CapsLock in a car, Left on foot) and use LT / RT the same way.\n\nBoth levels are also in Settings. The thin bar under the radio track-name panel appears with the radio wheel and fades in/out over 0.5 s; volume changes outside the wheel also show it briefly."))
     return rows
 end
 
@@ -198,7 +198,11 @@ settings_list = page:add_tab({ name = "Settings", rows = {} })
 help_list = page:add_tab({ name = "Help", rows = {} })
 rebuild()
 
-local volume_bar = { value = 100, alpha = 0, show_until = -1, time = 0 }
+-- The volume bar is shown while the radio wheel is open and fades in/out over 0.5 s. Volume changes outside the
+-- wheel (Ctrl+Up/Down, F8 sliders) also show it briefly (1.5 s) as before; changes made while the wheel is open
+-- rely on the wheel state so the bar hides as soon as the wheel closes.
+local BAR_FADE = 0.5
+local volume_bar = { value = 100, alpha = 0, show_until = -1, time = 0, wheel_open = false, suppress_until = -1 }
 
 local function apply_volume_event(payload: any)
     if type(payload) ~= "table" then return end
@@ -206,7 +210,9 @@ local function apply_volume_event(payload: any)
     if v == nil then return end
     v = math.clamp(v, 0, 100)
     volume_bar.value = v
-    volume_bar.show_until = volume_bar.time + 1.5
+    if not volume_bar.wheel_open and volume_bar.time >= volume_bar.suppress_until then
+        volume_bar.show_until = volume_bar.time + 1.5
+    end
     state.volume = math.floor(v)
     local vc = tonumber(payload.vol_car)
     if vc ~= nil then state.vol_car = math.floor(vc) end
@@ -214,18 +220,42 @@ local function apply_volume_event(payload: any)
     if vp ~= nil then state.vol_portable = math.floor(vp) end
 end
 
+local function apply_wheel_event(payload: any)
+    if type(payload) ~= "table" then return end
+    local open = payload.open == true
+    volume_bar.wheel_open = open
+    volume_bar.show_until = -1
+    if not open then volume_bar.suppress_until = volume_bar.time + 0.35 end
+    local v = tonumber(payload.volume)
+    if v ~= nil then
+        volume_bar.value = math.clamp(v, 0, 100)
+        state.volume = math.floor(volume_bar.value)
+    end
+    local vc = tonumber(payload.vol_car)
+    if vc ~= nil then state.vol_car = math.floor(vc) end
+    local vp = tonumber(payload.vol_portable)
+    if vp ~= nil then state.vol_portable = math.floor(vp) end
+    if type(payload.in_car) == "boolean" then state.in_car = payload.in_car end
+end
+
 if type(vise) == "table" and type(vise.events) == "table" and type(vise.events.on) == "function" then
     vise.events.on("viradio:state", apply_state)
     vise.events.on("viradio:volume", apply_volume_event)
+    vise.events.on("viradio:wheel", apply_wheel_event)
 end
 send({ cmd = "emit" })
 
 -- Thin fully rounded volume bar under the radio track-name panel (no background plate).
 UI.hud(function(dt: number)
     volume_bar.time += dt
-    local target = if volume_bar.time <= volume_bar.show_until then 1 else 0
-    volume_bar.alpha += (target - volume_bar.alpha) * math.min(1, dt * 10)
-    if volume_bar.alpha <= 0.01 then return end
+    local target = if volume_bar.wheel_open or volume_bar.time <= volume_bar.show_until then 1 else 0
+    local step = dt / BAR_FADE
+    if volume_bar.alpha < target then
+        volume_bar.alpha = math.min(target, volume_bar.alpha + step)
+    elseif volume_bar.alpha > target then
+        volume_bar.alpha = math.max(target, volume_bar.alpha - step)
+    end
+    if volume_bar.alpha <= 0.001 then return end
     local w, h = 300, 6
     local x, y = UI.anchor("top", w, h, 320)
     Draw.set_alpha(volume_bar.alpha)

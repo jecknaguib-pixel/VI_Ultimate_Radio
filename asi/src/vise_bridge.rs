@@ -57,7 +57,7 @@ static LAST_STATE: LazyLock<Mutex<(String, Instant)>> = LazyLock::new(|| Mutex::
 static PENDING: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
 const NAME: &[u8] = b"vi_ultimate_radio";
-const VERSION: &[u8] = b"0.2.3";
+const VERSION: &[u8] = b"0.3.0";
 const AUTHOR: &[u8] = b"vzlslvt";
 const EVT_CMD: &[u8] = b"viradio:cmd";
 
@@ -269,7 +269,7 @@ pub fn state_json(title: &str, artist: &str, status: &str) -> String {
     sources.push(']');
     let mode = crate::source::requested_mode();
     format!(
-        "{{\"author\":\"vzlslvt\",\"version\":\"0.2.3\",\"source\":\"{}\",\"label\":\"{}\",\"mode\":\"{}\",\"station\":\"{}\",\"title\":\"{}\",\"artist\":\"{}\",\"status\":\"{}\",\"hotkey\":\"{}\",\"pad\":\"{}\",\"autostart\":{},\"pause_on_start\":{},\"vol_car\":{},\"vol_portable\":{},\"in_car\":{},\"volume\":{},\"sources\":{}}}",
+        "{{\"author\":\"vzlslvt\",\"version\":\"0.3.0\",\"source\":\"{}\",\"label\":\"{}\",\"mode\":\"{}\",\"station\":\"{}\",\"title\":\"{}\",\"artist\":\"{}\",\"status\":\"{}\",\"hotkey\":\"{}\",\"pad\":\"{}\",\"autostart\":{},\"pause_on_start\":{},\"vol_car\":{},\"vol_portable\":{},\"in_car\":{},\"volume\":{},\"sources\":{}}}",
         cur.id,
         crate::source::json_escape(cur.label),
         crate::source::json_escape(&mode),
@@ -300,6 +300,22 @@ pub fn emit_volume_event_for(car: bool) {
             if car { "car" } else { "on_foot" },
             if crate::volume::in_car() { "true" } else { "false" });
         emit("viradio:volume", &json);
+    }
+}
+
+/// Emit the radio wheel open/closed state: the Luau HUD shows the volume bar together with the radio wheel
+/// (fading in/out over 0.5 s) and hides it when the wheel closes. The current level of the active context rides
+/// along so the bar is right even if no volume change happens while the wheel is open.
+pub fn emit_wheel_event(open: bool) {
+    if has_host() {
+        let json = format!(
+            "{{\"open\":{},\"volume\":{},\"vol_car\":{},\"vol_portable\":{},\"in_car\":{}}}",
+            if open { "true" } else { "false" },
+            crate::volume::current(),
+            crate::volume::level(true),
+            crate::volume::level(false),
+            if crate::volume::in_car() { "true" } else { "false" });
+        emit("viradio:wheel", &json);
     }
 }
 

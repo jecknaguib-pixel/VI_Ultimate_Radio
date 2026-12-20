@@ -38,6 +38,7 @@ pub mod art;
 pub mod pad;
 pub mod source;
 pub mod volume;
+pub mod cargain;
 pub mod vise_bridge;
 mod hidpad;
 
@@ -263,7 +264,7 @@ unsafe extern "system" fn main_thread(_: *mut core::ffi::c_void) -> u32 {
 
 fn start_up() -> u32 { unsafe {
     log(&format!("vi_ultimate_radio loaded from {}", our_dir().display()));
-    log("VI Ultimate Radio by vzlslvt (v0.2.3)");
+    log("VI Ultimate Radio by vzlslvt (v0.3.0)");
     // one active copy per game process
     let name: Vec<u16> = format!("Local\\vi_ultimate_radio_{}", std::process::id()).encode_utf16().chain(Some(0)).collect();
     let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
@@ -342,6 +343,8 @@ fn start_up() -> u32 { unsafe {
     if let Err(e) = dance::install(base, clone) { log(&format!("dance: {e}")); }
     // item 3: Spotify's audio through the game's wave players (inject.rs; the link lowers Spotify's own output)
     if let Err(e) = inject::install(base, clone) { log(&format!("inject: {e}")); }
+    // per-car radio gain for every station (native ones too; our station keeps its gain in inject::build)
+    if let Err(e) = cargain::install(base) { log(&format!("cargain: {e}")); }
     // item 5: the dance follows the Spotify song's tempo (beat.rs captures Spotify's audio, and feeds inject's ring)
     beat::start();
     // step 3: the wheel icon (embedded PNG, optionally overridden by icon_rgba.bin next to the DLL); 1/2/8 = not there yet.
@@ -397,6 +400,7 @@ pub unsafe extern "system" fn DllMain(hinst: HINSTANCE, reason: u32, reserved: *
         #[cfg(feature = "dev")] { watch::vi_watch_clear(std::ptr::null()); natlog::vi_natlog_off(std::ptr::null()); }
         songs::teardown();
         dance::teardown(IMAGE.load(Ordering::SeqCst));
+        cargain::teardown();
         inject::teardown(); // before silence: it sets the guard back to blocking
         silence::teardown();
         #[cfg(feature = "dev")] textlog::vi_textlog_off(std::ptr::null());

@@ -132,6 +132,7 @@ struct Link {
     source_id: String,              // source used on the previous tick
     session_seen: bool,             // a media session of the current source was seen (its loss is then transient)
     fresh_kick_tried: bool,         // already pressed play once for this freshly running app with no session
+    last_wheel_open: bool,          // radio wheel hold on the previous tick (HUD volume bar visibility)
 }
 
 static FILES_STARTED: AtomicBool = AtomicBool::new(false);
@@ -176,7 +177,8 @@ fn run() {
                        last_carrier: f32::NAN.to_bits(), last_sid: 0x10000, pause_on_start: true, continuous: false, start_check: None,
                        was_playing: false, loud, local: None, local_until: None,
                        art: crate::art::Art::new(toml_bool(&toml, "album_art").unwrap_or(false)), diag: crate::diag::Diag::new(),
-                       manual_pause: false, source_id: String::new(), session_seen: false, fresh_kick_tried: false };
+                       manual_pause: false, source_id: String::new(), session_seen: false, fresh_kick_tried: false,
+                       last_wheel_open: false };
     crate::source::ensure_autostart();
     l.pause_on_start = toml_bool(&toml, "pause_on_start").unwrap_or(true);
     if l.pause_on_start { l.start_check = Some(Instant::now() + START_CHECK); } else { log(&format!("link: pause_on_start = false: {} playing outside the game is left alone", crate::source::label())); }
@@ -409,6 +411,7 @@ impl Link {
     /// (want audio, radio on, game paused) from the game's radio fields and the CarRadio tracker.
     fn radio_state(&mut self, image: usize) -> (bool, bool, bool) {
         let r = if image != 0 { radio_object(image) } else { 0 };
+        crate::cargain::note_vehicle(r);
         if r != self.car.radio_object {
             self.car = CarRadio { radio_object: r, ..CarRadio::default() };
         }
@@ -433,6 +436,12 @@ impl Link {
     fn tick(&mut self) -> windows::core::Result<()> {
         let image = crate::image_base();
         let (want, on, paused) = self.radio_state(image);
+        let wheel_open = crate::pad::radio_wheel_open();
+        if wheel_open != self.last_wheel_open {
+            self.last_wheel_open = wheel_open;
+            crate::vise_bridge::emit_wheel_event(wheel_open);
+            log(&format!("hud: radio wheel {}", if wheel_open { "open" } else { "closed" }));
+        }
         let skips = crate::pad::take(); // controller presses (pad.rs): acted on below, or dropped
         let hook = crate::inject::installed();
         let inj = hook && crate::beat::available();
@@ -473,6 +482,7 @@ impl Link {
         if crate::inject::feeding() && self.last_stats.elapsed() >= Duration::from_secs(30) {
             self.last_stats = Instant::now();
             log(&format!("inject: {}", crate::inject::stats()));
+            if crate::cargain::installed() { log(&format!("cargain: {}", crate::cargain::stats())); }
         }
         if self.mgr.is_none() {
             if Instant::now() < self.next_mgr_try { return Ok(()); }

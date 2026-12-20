@@ -45,6 +45,10 @@ album_art = false
 #   Ctrl+Up / Ctrl+Down, or hold the radio wheel + LT/RT on a gamepad
 # The two levels are also in the F8 menu (Settings) and saved next to the DLL.
 station_volume = true
+# Regulate every radio station (native game stations too) as heard in the player's own car only.
+# Does not change the in-game radio volume setting and does not affect NPC cars or world radios.
+# Our own station is already covered by the car level; false restores the old our-station-only behaviour.
+car_volume_all_stations = true
 
 # Output level of the station relative to the game's stations, in dB.
 volume_db = 0.0

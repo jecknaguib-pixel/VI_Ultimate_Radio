@@ -41,12 +41,12 @@ Station volume starts at 100% for both car and on foot; the two levels are saved
 | Station volume | **Ctrl + ↑ / Ctrl + ↓** — tap: 5% step; hold 0.5 s: smooth sweep (0–100 in 2.5 s) | Hold the radio wheel open (D-pad Left; in a car also Q / CapsLock, on foot ←) + **LT / RT** — same tap / hold mechanics |
 | Next / previous track | **Ctrl + → / Ctrl + ←** (while the station is playing) | Hold **D-pad Left** + **B / X** (XInput) or **Circle / Square** (DualSense, DualShock 4) |
 
-Changing the volume briefly shows a thin, fully rounded volume bar under the radio track-name panel.
+The volume bar is a thin, fully rounded pill under the radio track-name panel. It appears together with the radio wheel and fades out over 0.5 s when the wheel closes (fade-in is also 0.5 s). Volume changes made outside the wheel (Ctrl+↑ / Ctrl+↓ or the F8 sliders) also show it briefly (1.5 s).
 
 The **F8** menu has three tabs:
 
 - **Menu** — current source, track and volume; source selection; Play / Pause / Next / Previous; launch the app.
-- **Settings** — autostart, pause on start, menu key and combo, station volume in a car and on foot.
+- **Settings** — autostart, pause on start, menu key and combo, radio volume in a car (all stations) and on-foot station volume.
 - **Help** — short notes on sources, volume and controls.
 
 ## Sources
@@ -70,7 +70,8 @@ Separate several custom sources with `;`. The player then appears in the **Custo
 
 - The mod loads into the game process as a VISE ASI plugin; game files are not modified.
 - The selected player's audio is captured with Windows process loopback, the app itself is muted while on air, and its volume is restored when you exit the game (a guard handles crashes).
-- Captured audio goes through the game's radio path: the game's radio volume, distance falloff and station effects apply. On top of that, the station has its own 0–100% volume, separately for car and on foot.
+- Captured audio goes through the game's radio path: the game's radio volume, distance falloff and station effects apply. The on-foot 0–100% level scales this station's captured audio outside a vehicle when your car radio is not playing it.
+- **Car radio volume for every station:** while you are in the player's vehicle, the 0–100% car level scales the radio emitter of that vehicle only — the game's native stations and VI Ultimate Radio alike. It does not change the in-game radio volume setting and does not affect NPC cars or other radios in the world. A car you leave with the radio still playing keeps its car-level volume at any distance and when you come back; only your own vehicle's emitter is scaled.
 - **Autostart** opens the selected app when the game starts if it is not running (desktop apps and local players; browsers are never auto-launched); nothing plays during loading. Playback starts when the station is first used, and the app volume is lowered and its ramp is allowed to finish before playback so there is no loud start. If a freshly started app has no media session yet, the mod briefly focuses its main window, sends the play/pause key once, lowers its audio as soon as it appears and returns focus to the game; the key is never repeated while an existing session only flickers between tracks.
 - While the game keeps playing the station at any receiver — including a car left nearby — the audio keeps running; it resumes if the car becomes audible again.
 - **Switching sources** in F8 pauses the previous player first, then restores its volume, and only then starts the new source.
@@ -85,7 +86,7 @@ Separate several custom sources with `;`. The player then appears in the **Custo
 ## Files next to the DLL
 
 - `vi_ultimate_radio.toml` — settings (edit manually or via F8 → Settings).
-- `vi_ultimate_radio_level.txt`, `vi_ultimate_radio_portable_level.txt` — station volume in a car and on foot.
+- `vi_ultimate_radio_level.txt`, `vi_ultimate_radio_portable_level.txt` — radio volume in a car (all stations) and on-foot station volume.
 - `vi_ultimate_radio.log` — diagnostic log.
 - `vi_ultimate_radio_volume.txt` — saved app volume in case of a crash.
 
@@ -105,6 +106,7 @@ world_radios = true             # keep playing at any receiver the game plays th
 controller_skip = true          # gamepad track skipping (hold radio wheel + B / X)
 keyboard_skip = true            # keyboard track skipping (Ctrl+Right / Ctrl+Left)
 station_volume = true           # station volume controls (Ctrl+Up/Down and LT/RT)
+car_volume_all_stations = true  # car level regulates every station in the player's own car (not NPC/world, not the game's radio setting)
 album_art = false               # track cover instead of the station icon on the wheel
 volume_db = 0.0                 # overall station level relative to game stations, dB (-20..10)
 normalize_local_files = true    # Spotify local file loudness normalization

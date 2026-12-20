@@ -15,6 +15,8 @@ pub const FN_VEH_EMITTER: usize = 0x643e10; // (vehicle, u8 flags (bit 0 = "play
 pub const EM_STATION: usize = 0x1c0;      // emitter -> station
 pub const EM_STATE: usize = 0x38c;        // u32: 2 = playing (the player's car radio on); 0 = off (e.g. getting into a
                                           // parked car: the radio stays off until it starts); NPC car radios sit at 1
+pub const EM_OWNER: usize = 0x3e8;        // emitter -> owner vehicle entity (type-2 car radio); the game's own test
+                                          // for the player's vehicle is [emitter+0x3e8] == [R+0xf90] (0x5384240, 0x8f6ff0)
 
 pub const ST_ASSET: usize = 0x360; // station -> asset record; asset+8 = u32 name hash
 
