@@ -66,7 +66,7 @@ local help_list: any = nil
 
 local function build_sources_rows(): { any }
     local rows: { any } = {}
-    table.insert(rows, UI.info("Author", "by vzlslvt  -  0.2.2"))
+    table.insert(rows, UI.info("Author", "by vzlslvt  -  0.2.3"))
     table.insert(rows, UI.info(state.station or "VI Ultimate Radio", state.status or "idle"))
     table.insert(rows, UI.info("Source", (state.label or "not selected") .. (state.mode == "auto" and "  [auto]" or "")))
     table.insert(rows, UI.info("Volume", tostring(state.volume or 100) .. "%" .. (state.in_car and "  [car]" or "  [on foot]")))
@@ -107,7 +107,7 @@ end
 
 local function build_settings_rows(): { any }
     local rows: { any } = {}
-    table.insert(rows, UI.info("Author", "by vzlslvt  -  0.2.2"))
+    table.insert(rows, UI.info("Author", "by vzlslvt  -  0.2.3"))
     table.insert(rows, UI.toggle("Autostart player", state.autostart, function(v)
         send({ cmd = "set", key = "autostart", value = if v then "true" else "false" })
     end, { desc = "Start the selected app when the game starts, if it is not running. Desktop apps and local players are launched; browsers are never auto-launched. Playback begins only on first use." }))
@@ -137,7 +137,7 @@ local function build_help_rows(): { any }
     local rows: { any } = {}
     table.insert(rows, UI.header("About"))
     table.insert(rows, help_topic("VI Ultimate Radio - by vzlslvt",
-        "One station on the radio wheel for every player on the PC.\n\nVersion 0.2.2."))
+        "One station on the radio wheel for every player on the PC.\n\nVersion 0.2.3."))
     table.insert(rows, UI.header("How to choose"))
     table.insert(rows, help_topic("Browsers",
         "For SoundCloud, YouTube Music, VK or any web player, choose the browser where it plays. The whole browser's audio is captured."))

@@ -247,16 +247,36 @@ struct VolumeKeys {
     rt_down: bool,
     suppress_lt: bool,
     suppress_rt: bool,
+    wheel_active: bool,
 }
 
 impl Default for VolumeKeys {
     fn default() -> Self {
         VolumeKeys { key_hold: Hold::new("Ctrl+Up", "Ctrl+Down"), pad_hold: Hold::new("RT", "LT"),
-                     lt_down: false, rt_down: false, suppress_lt: false, suppress_rt: false }
+                     lt_down: false, rt_down: false, suppress_lt: false, suppress_rt: false, wheel_active: false }
+    }
+}
+
+/// Raw trigger reading with hysteresis: down at >= TRIGGER_ON, up again only below TRIGGER_OFF.
+fn track_trigger(down: &mut bool, suppress: &mut bool, raw: u8) {
+    if *down {
+        if raw < TRIGGER_OFF { *down = false; *suppress = false; }
+    } else if raw >= TRIGGER_ON {
+        *down = true;
     }
 }
 
 impl VolumeKeys {
+    /// Radio-wheel open/close edge. A trigger already held when the wheel opens is ignored until it is released
+    /// and pressed again while the wheel stays open.
+    fn note_wheel_state(&mut self, active: bool) {
+        if active && !self.wheel_active {
+            if self.lt_down { self.suppress_lt = true; }
+            if self.rt_down { self.suppress_rt = true; }
+        }
+        self.wheel_active = active;
+    }
+
     fn poll(&mut self, cur: Sample, front: bool, baseline: bool, now: Instant) {
         if !VOLUME_ENABLED.load(Ordering::Relaxed) {
             self.key_hold.set_dir(0, now);
@@ -265,6 +285,7 @@ impl VolumeKeys {
             self.rt_down = false;
             self.suppress_lt = false;
             self.suppress_rt = false;
+            self.wheel_active = false;
             return;
         }
         // Controller triggers: tap = TAP_STEP; hold = smooth ramp after HOLD_DELAY. Only while the radio wheel is
@@ -276,20 +297,13 @@ impl VolumeKeys {
             self.suppress_lt = self.lt_down;
             self.suppress_rt = self.rt_down;
         }
-        if self.lt_down {
-            if cur.lt < TRIGGER_OFF { self.lt_down = false; self.suppress_lt = false; }
-        } else if cur.lt >= TRIGGER_ON {
-            self.lt_down = true;
-        }
-        if self.rt_down {
-            if cur.rt < TRIGGER_OFF { self.rt_down = false; self.suppress_rt = false; }
-        } else if cur.rt >= TRIGGER_ON {
-            self.rt_down = true;
-        }
+        track_trigger(&mut self.lt_down, &mut self.suppress_lt, cur.lt);
+        track_trigger(&mut self.rt_down, &mut self.suppress_rt, cur.rt);
         let in_car = crate::volume::in_car();
         let radio_key = cur.buttons & DPAD_LEFT != 0
             || if in_car { key_down(VK_Q) || key_down(VK_CAPITAL) } else { key_down(VK_LEFT) };
         let active = front && crate::image_base() != 0 && radio_key;
+        self.note_wheel_state(active);
         let lt_down = self.lt_down && !self.suppress_lt;
         let rt_down = self.rt_down && !self.suppress_rt;
         let pad_dir = if active && !(lt_down && rt_down) {
@@ -432,5 +446,34 @@ mod tests {
         assert_eq!(skips(k(true, true, false), k(true, true, false)).count(), 0); // held: once, not every poll
         assert_eq!(skips(k(true, true, false), k(true, true, true)).collect::<Vec<_>>(), vec![Skip::Previous]);
         assert_eq!(skips(k(true, true, false), k(true, false, false)).count(), 0); // release: no repeat
+    }
+
+    #[test]
+    fn trigger_held_before_the_radio_wheel_opens_is_ignored_until_released() {
+        // RT held while driving (wheel closed), then the wheel opens: suppressed, no immediate volume change.
+        let mut v = VolumeKeys::default();
+        track_trigger(&mut v.rt_down, &mut v.suppress_rt, 220);
+        v.note_wheel_state(false);
+        v.note_wheel_state(true);
+        assert!(v.rt_down && v.suppress_rt);
+        // Release and press again while the wheel is open: a normal press now counts.
+        track_trigger(&mut v.rt_down, &mut v.suppress_rt, 0);
+        assert!(!v.rt_down && !v.suppress_rt);
+        track_trigger(&mut v.rt_down, &mut v.suppress_rt, 220);
+        v.note_wheel_state(true);
+        assert!(v.rt_down && !v.suppress_rt);
+        // A trigger pressed after the wheel is already open is never suppressed.
+        let mut w = VolumeKeys::default();
+        w.note_wheel_state(true);
+        track_trigger(&mut w.lt_down, &mut w.suppress_lt, 220);
+        w.note_wheel_state(true);
+        assert!(w.lt_down && !w.suppress_lt);
+        // LT and RT are tracked independently; closing and reopening the wheel suppresses a still-held trigger.
+        let mut u = VolumeKeys::default();
+        track_trigger(&mut u.lt_down, &mut u.suppress_lt, 220);
+        u.note_wheel_state(true);
+        u.note_wheel_state(false);
+        u.note_wheel_state(true);
+        assert!(u.lt_down && u.suppress_lt && !u.rt_down && !u.suppress_rt);
     }
 }
