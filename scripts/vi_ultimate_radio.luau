@@ -25,6 +25,7 @@ local state = {
     bass_motion_blur = true,
     bass_shake_threshold = 30,
     bass_shake_strength = 50,
+    bass_shake_buzz = 60,
     bass_boost_db = 0,
     sources = {},
 }
@@ -159,6 +160,10 @@ local function build_bass_rows(): { any }
         desc = "How strongly full bass shakes car and camera." }, function(v)
         send({ cmd = "set", key = "bass_shake_strength", value = tostring(math.floor(v)) })
     end))
+    table.insert(rows, UI.slider("Fast buzz, %", { min = 0, max = 100, step = 5, value = state.bass_shake_buzz or 60, format = "%d",
+        desc = "Fast body/panel buzz from bass (0 = off)." }, function(v)
+        send({ cmd = "set", key = "bass_shake_buzz", value = tostring(math.floor(v)) })
+    end))
     table.insert(rows, UI.toggle("Motion blur", state.bass_motion_blur, function(v)
         send({ cmd = "set", key = "bass_motion_blur", value = if v then "true" else "false" })
     end, { desc = "Keep motion blur allowed while the camera shakes." }))
@@ -242,6 +247,8 @@ local function apply_state(payload: any)
     if bt ~= nil then state.bass_shake_threshold = math.floor(bt) end
     local bs = tonumber(payload.bass_shake_strength)
     if bs ~= nil then state.bass_shake_strength = math.floor(bs) end
+    local bz = tonumber(payload.bass_shake_buzz)
+    if bz ~= nil then state.bass_shake_buzz = math.floor(bz) end
     local bb = tonumber(payload.bass_boost_db)
     if bb ~= nil then state.bass_boost_db = math.floor(bb) end
     if type(payload.in_car) == "boolean" then state.in_car = payload.in_car end
@@ -314,6 +321,9 @@ local BODY_MAX_ACCEL = 4.5          -- peak body-shake acceleration, m/s^2 at st
 local BODY_OFFSET_X = 0.55          -- local lateral force offset for roll rocking, metres
 local BODY_OFFSET_Y = 0.70          -- local longitudinal force offset for pitch rocking, metres
 local FORCE_EXTERNAL = 2
+local CAM_BUZZ_DEPTH = 0.16         -- fast camera amplitude flutter at Fast buzz 100%
+local BODY_BUZZ_HEAVE = 0.36        -- fast vertical buzz weight relative to the main heave
+local BODY_BUZZ_OFFSET = 0.12       -- fast offset rattle (metres) for roll/pitch buzz
 
 local bass_shake = {
     target = 0, cur = 0,
@@ -321,6 +331,7 @@ local bass_shake = {
     cam_amp = 0, body_amp = 0,
     clock = 0, last_event = -10,
     cam_started = false, cam_retry_at = 0,
+    buzz_phase = 0, buzz_sin = 0, buzz_cos = 1, fps_est = 30,
     warned = false, body_warned = false,
 }
 
@@ -419,8 +430,11 @@ local function update_camera_shake(dt: number)
     if amp_target <= 0.001 and bass_shake.cam_amp < 0.004 then bass_shake.cam_amp = 0.0 end
     if not natives_ready() then return end
     if UI.is_open(page) then return end
-    local amp = bass_shake.cam_amp
-    if amp > 0.006 then
+    local buzz = math.clamp((state.bass_shake_buzz or 60) / 100, 0, 1)
+    local active = bass_shake.cam_amp > 0.006
+    -- Fast amplitude flutter on top of the smooth shake: frame-rate-adaptive, so it stays below Nyquist.
+    local amp = math.clamp(bass_shake.cam_amp * (1.0 + CAM_BUZZ_DEPTH * buzz * bass_shake.buzz_sin), 0.002, CAM_MAX)
+    if active then
         if state.bass_motion_blur then
             -- Full motion blur allowed for this update; the smooth camera shake supplies the actual motion.
             pcall(vise.native.call, "CAMERA::SET_GAMEPLAY_CAM_MAX_MOTION_BLUR_STRENGTH_THIS_UPDATE", "f32->", 1.0)
@@ -478,16 +492,19 @@ local function update_body_shake(dt: number)
 
     local t = bass_shake.clock
     local a = bass_shake.body_amp * BODY_MAX_ACCEL
-    -- Zero-mean heave + buzz; frequencies stay below ~9 Hz so a 24 fps frame tick does not alias.
+    local buzz = math.clamp((state.bass_shake_buzz or 60) / 100, 0, 1)
+    local bz, bz2 = bass_shake.buzz_sin, bass_shake.buzz_cos
+    -- Zero-mean slow heave + frame-rate-adaptive fast buzz (buzz_hz = ~0.44 * FPS, 9..24 Hz).
     local heave = 0.52 * math.sin(TAU * 3.1 * t)
         + 0.30 * math.sin(TAU * 5.8 * t + 0.9)
         + 0.18 * math.sin(TAU * 8.4 * t + 2.1)
+        + BODY_BUZZ_HEAVE * buzz * bz
     local fz = a * heave
-    local fx = a * 0.10 * math.sin(TAU * 6.5 * t + 0.3)
-    local fy = a * 0.05 * math.sin(TAU * 7.2 * t + 1.7)
+    local fx = a * (0.10 * math.sin(TAU * 6.5 * t + 0.3) + 0.06 * buzz * bz2)
+    local fy = a * (0.05 * math.sin(TAU * 7.2 * t + 1.7) + 0.04 * buzz * bz)
     -- The local offset makes the vertical force rock the body: lateral offset -> roll, longitudinal -> pitch.
-    local ox = BODY_OFFSET_X * math.sin(TAU * 3.7 * t + 0.5)
-    local oy = BODY_OFFSET_Y * math.sin(TAU * 3.2 * t)
+    local ox = BODY_OFFSET_X * math.sin(TAU * 3.7 * t + 0.5) + BODY_BUZZ_OFFSET * buzz * bz2
+    local oy = BODY_OFFSET_Y * math.sin(TAU * 3.2 * t) + BODY_BUZZ_OFFSET * buzz * bz
     local ok_force = pcall(vise.native.call, "ENTITY::APPLY_FORCE_TO_ENTITY", "h,i32,v3,v3,i32,b,b,b,b,b->",
         veh, FORCE_EXTERNAL, fx, fy, fz, ox, oy, 0.0, 0, true, true, true, false, true)
     if not ok_force and not bass_shake.body_warned then
@@ -509,6 +526,14 @@ local function update_bass_shake(dt: number)
     local punch_rate = if bass_shake.punch_target > bass_shake.punch then 14.0 else 6.0
     bass_shake.punch += (bass_shake.punch_target - bass_shake.punch) * math.min(1, dt * punch_rate)
     if bass_shake.punch_target <= 0.001 and bass_shake.punch < 0.004 then bass_shake.punch = 0.0 end
+    -- Fast buzz phase: frequency tracks the actual frame rate (VISE ticks once per game frame), so the
+    -- high-frequency layer stays below Nyquist both at ~27 fps and at 60 fps.
+    local fps = if dt > 0.001 then 1.0 / dt else bass_shake.fps_est
+    bass_shake.fps_est += (fps - bass_shake.fps_est) * math.min(1, dt * 2.0)
+    local buzz_hz = math.clamp(bass_shake.fps_est * 0.44, 9.0, 24.0)
+    bass_shake.buzz_phase = (bass_shake.buzz_phase + TAU * buzz_hz * dt) % TAU
+    bass_shake.buzz_sin = math.sin(bass_shake.buzz_phase)
+    bass_shake.buzz_cos = math.cos(bass_shake.buzz_phase)
     update_camera_shake(dt)
     update_body_shake(dt)
 end

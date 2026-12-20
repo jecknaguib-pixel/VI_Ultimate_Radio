@@ -271,7 +271,7 @@ pub fn state_json(title: &str, artist: &str, status: &str) -> String {
     sources.push(']');
     let mode = crate::source::requested_mode();
     format!(
-        "{{\"author\":\"vzlslvt\",\"version\":\"0.4.0\",\"source\":\"{}\",\"label\":\"{}\",\"mode\":\"{}\",\"station\":\"{}\",\"title\":\"{}\",\"artist\":\"{}\",\"status\":\"{}\",\"hotkey\":\"{}\",\"pad\":\"{}\",\"autostart\":{},\"pause_on_start\":{},\"vol_car\":{},\"vol_portable\":{},\"in_car\":{},\"volume\":{},\"bass_shake\":{},\"bass_motion_blur\":{},\"bass_shake_threshold\":{},\"bass_shake_strength\":{},\"bass_boost_db\":{},\"sources\":{}}}",
+        "{{\"author\":\"vzlslvt\",\"version\":\"0.4.0\",\"source\":\"{}\",\"label\":\"{}\",\"mode\":\"{}\",\"station\":\"{}\",\"title\":\"{}\",\"artist\":\"{}\",\"status\":\"{}\",\"hotkey\":\"{}\",\"pad\":\"{}\",\"autostart\":{},\"pause_on_start\":{},\"vol_car\":{},\"vol_portable\":{},\"in_car\":{},\"volume\":{},\"bass_shake\":{},\"bass_motion_blur\":{},\"bass_shake_threshold\":{},\"bass_shake_strength\":{},\"bass_shake_buzz\":{},\"bass_boost_db\":{},\"sources\":{}}}",
         cur.id,
         crate::source::json_escape(cur.label),
         crate::source::json_escape(&mode),
@@ -291,6 +291,7 @@ pub fn state_json(title: &str, artist: &str, status: &str) -> String {
         if crate::bass::motion_blur_enabled() { "true" } else { "false" },
         crate::bass::shake_threshold(),
         crate::bass::shake_strength(),
+        crate::bass::shake_buzz(),
         crate::bass::boost_db().round() as i32,
         sources)
 }

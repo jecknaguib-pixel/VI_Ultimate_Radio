@@ -22,7 +22,7 @@
 //!   * final level = 0.70 * energy + 0.40 * punch (clamped 0..1), published together with `punch` to link.rs
 //!     for the car/camera shake and future body/glass effects.
 //! - settings live in atomics: `bass_shake`, `bass_motion_blur`, `bass_shake_threshold`,
-//!   `bass_shake_strength` (0..100%) and `bass_boost_db` (0..12 dB), loaded from vi_ultimate_radio.toml by `init()` /
+//!   `bass_shake_strength`, `bass_shake_buzz` (0..100%) and `bass_boost_db` (0..12 dB), loaded from vi_ultimate_radio.toml by `init()` /
 //!   changed from the F8 menu and hotkeys. Non-finite input samples are sanitised so a bad block can never poison
 //!   the filter/limiter state. Nothing here touches the game's audio engine or its radio volume setting.
 
@@ -68,6 +68,7 @@ static SHAKE_ON: AtomicBool = AtomicBool::new(true);
 static MOTION_BLUR: AtomicBool = AtomicBool::new(true);
 static THRESHOLD: AtomicU8 = AtomicU8::new(30);
 static STRENGTH: AtomicU8 = AtomicU8::new(50);
+static BUZZ: AtomicU8 = AtomicU8::new(60);
 static BOOST_DB: AtomicU32 = AtomicU32::new(0); // f32 bits, 0.0 dB
 static ENV_BITS: AtomicU32 = AtomicU32::new(0);
 static RMS_BITS: AtomicU32 = AtomicU32::new(0);
@@ -445,6 +446,9 @@ pub fn shake_threshold() -> u8 {
 pub fn shake_strength() -> u8 {
     STRENGTH.load(Ordering::Relaxed)
 }
+pub fn shake_buzz() -> u8 {
+    BUZZ.load(Ordering::Relaxed)
+}
 #[inline]
 fn sanitize_sample(x: f32) -> f32 {
     if x.is_finite() { x.clamp(-16.0, 16.0) } else { 0.0 }
@@ -485,14 +489,16 @@ pub fn init() {
     let blur = crate::source::config_bool("bass_motion_blur", true);
     let threshold = crate::source::config_num("bass_shake_threshold").filter(|n| n.is_finite()).unwrap_or(30.0).round().clamp(0.0, 100.0) as u8;
     let strength = crate::source::config_num("bass_shake_strength").filter(|n| n.is_finite()).unwrap_or(50.0).round().clamp(0.0, 100.0) as u8;
+    let buzz = crate::source::config_num("bass_shake_buzz").filter(|n| n.is_finite()).unwrap_or(60.0).round().clamp(0.0, 100.0) as u8;
     let boost = crate::source::config_num("bass_boost_db").filter(|n| n.is_finite()).unwrap_or(0.0).clamp(0.0, BOOST_MAX_DB as f64) as f32;
     SHAKE_ON.store(shake, Ordering::SeqCst);
     MOTION_BLUR.store(blur, Ordering::SeqCst);
     THRESHOLD.store(threshold, Ordering::SeqCst);
     STRENGTH.store(strength, Ordering::SeqCst);
+    BUZZ.store(buzz, Ordering::SeqCst);
     BOOST_DB.store(boost.to_bits(), Ordering::SeqCst);
     crate::log(&format!(
-        "bass: shake={shake} blur={blur} threshold={threshold}% strength={strength}% boost={boost:+.1} dB (3-band filters + 2048 STFT two-hop flux, adaptive threshold, running-mean AGC)"
+        "bass: shake={shake} blur={blur} threshold={threshold}% strength={strength}% buzz={buzz}% boost={boost:+.1} dB (3-band filters + 2048 STFT two-hop flux, adaptive threshold, running-mean AGC)"
     ));
 }
 
@@ -517,6 +523,11 @@ pub fn apply_config_value(key: &str, value: &str) -> bool {
             let Ok(n) = v.parse::<f32>() else { return false };
             if !n.is_finite() { return false; }
             STRENGTH.store(n.round().clamp(0.0, 100.0) as u8, Ordering::SeqCst);
+        }
+        "bass_shake_buzz" => {
+            let Ok(n) = v.parse::<f32>() else { return false };
+            if !n.is_finite() { return false; }
+            BUZZ.store(n.round().clamp(0.0, 100.0) as u8, Ordering::SeqCst);
         }
         "bass_boost_db" => {
             let Ok(n) = v.parse::<f32>() else { return false };
