@@ -50,6 +50,14 @@ station_volume = true
 # Our own station is already covered by the car level; false restores the old our-station-only behaviour.
 car_volume_all_stations = true
 
+# Bass shake from VI Ultimate Radio audio (our station only; does not affect the game's radio or other stations).
+bass_shake = true
+bass_motion_blur = true        # subtle motion blur while the bass shakes the camera
+bass_shake_threshold = 30     # 0-100: bass energy below this does not shake the car
+bass_shake_strength = 50      # 0-100: shake intensity (car body + camera)
+# Low-shelf bass boost for VI Ultimate Radio audio, dB (0 = off, up to +12). Hotkeys: Ctrl+Shift+Up / Ctrl+Shift+Down.
+bass_boost_db = 0.0
+
 # Output level of the station relative to the game's stations, in dB.
 volume_db = 0.0
 

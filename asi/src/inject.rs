@@ -341,7 +341,7 @@ unsafe fn build(blk: &mut [f32; FRAMES * 3]) {
             let gk = g0 + dg * k as f32;
             let at = ((r as usize + k) & (NFR - 1)) * 2;
             let (l, rr) = (f32::from_bits(RING[at].load(Ordering::Relaxed)) * gk, f32::from_bits(RING[at + 1].load(Ordering::Relaxed)) * gk);
-            blk[k] = l; blk[FRAMES + k] = rr; blk[2 * FRAMES + k] = (l + rr) * 0.5;
+            blk[k] = l; blk[FRAMES + k] = rr;
         }
         r = r.wrapping_add(FRAMES as u32);
         BLOCKS.fetch_add(1, Ordering::Relaxed);
@@ -349,6 +349,8 @@ unsafe fn build(blk: &mut [f32; FRAMES * 3]) {
         blk.fill(0.0);
         NORM_DB.store(want.to_bits(), Ordering::Relaxed); // nothing playing: no ramp to hear
     }
+    // Bass boost + low-frequency envelope for the car shake / future body & glass effects (our station only).
+    crate::bass::shape_block(blk, ok);
     R.store(r, Ordering::Relaxed);
     let q = w.wrapping_sub(r).min(NFR as u32);
     QUEUED.store(q, Ordering::Relaxed);

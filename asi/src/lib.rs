@@ -38,6 +38,7 @@ pub mod art;
 pub mod pad;
 pub mod source;
 pub mod volume;
+pub mod bass;
 pub mod cargain;
 pub mod vise_bridge;
 mod hidpad;
@@ -264,7 +265,7 @@ unsafe extern "system" fn main_thread(_: *mut core::ffi::c_void) -> u32 {
 
 fn start_up() -> u32 { unsafe {
     log(&format!("vi_ultimate_radio loaded from {}", our_dir().display()));
-    log("VI Ultimate Radio by vzlslvt (v0.3.0)");
+    log("VI Ultimate Radio by vzlslvt (v0.4.0)");
     // one active copy per game process
     let name: Vec<u16> = format!("Local\\vi_ultimate_radio_{}", std::process::id()).encode_utf16().chain(Some(0)).collect();
     let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
@@ -312,6 +313,7 @@ fn start_up() -> u32 { unsafe {
     let Some(r) = wait_ready(base) else { log("start-up stopped (unload requested or radio object gone)"); RUNNING.store(false, Ordering::SeqCst); return 1; };
     crate::source::init();
     crate::volume::init();
+    crate::bass::init();
     let mut s = String::new();
     let _ = write!(s, "radio object {:#x}: stations {} wheel {} current {:#x} radio_on {}", r, game::station_count(r),
                    game::wheel_count(r), game::current_station(r), game::radio_on(r));

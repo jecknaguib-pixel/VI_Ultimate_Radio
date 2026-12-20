@@ -1,6 +1,6 @@
 [package]
 name = "vi_ultimate_radio"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "VI Ultimate Radio by vzlslvt: one radio station for Yandex Music, Spotify, browser players, local media players and other apps in the 6/VI radio wheel, played through the game's own audio"
 license = "MIT"

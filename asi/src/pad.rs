@@ -24,7 +24,7 @@ use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Threading::WaitForSingleObject;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CAPITAL, VK_CONTROL, VK_DOWN, VK_LEFT, VK_Q, VK_RIGHT, VK_UP,
+    GetAsyncKeyState, VK_CAPITAL, VK_CONTROL, VK_DOWN, VK_LEFT, VK_Q, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
@@ -246,9 +246,58 @@ impl Hold {
     }
 }
 
+/// Bass boost hotkeys (Ctrl+Shift+Up / Ctrl+Shift+Down): tap = 1 dB step, hold = repeat every 150 ms after a
+/// 400 ms offset. The config is written when the key is released (taps save immediately).
+struct BoostHold {
+    dir: i8,
+    start: f32,
+    pressed_at: Option<Instant>,
+    next_repeat: Option<Instant>,
+}
+
+impl BoostHold {
+    const fn new() -> Self { BoostHold { dir: 0, start: 0.0, pressed_at: None, next_repeat: None } }
+
+    fn finish(&mut self) {
+        if self.dir != 0 {
+            let who = if self.dir > 0 { "Ctrl+Shift+Up" } else { "Ctrl+Shift+Down" };
+            crate::bass::finish_boost_hold(who, self.start);
+        }
+        self.dir = 0;
+        self.pressed_at = None;
+        self.next_repeat = None;
+    }
+
+    fn poll(&mut self, dir: i8, now: Instant) {
+        if dir != self.dir {
+            self.finish();
+            self.dir = dir;
+            if dir != 0 {
+                self.start = crate::bass::boost_db();
+                let old = self.start;
+                let new = crate::bass::set_boost_level(old + dir as f32);
+                if (new - old).abs() > 0.001 {
+                    let who = if dir > 0 { "Ctrl+Shift+Up" } else { "Ctrl+Shift+Down" };
+                    let saved = crate::bass::save_boost_config();
+                    crate::log(&format!("bass: {who} boost {old:+.1} -> {new:+.1} dB (saved={saved})"));
+                }
+                let t = now + Duration::from_millis(400);
+                self.pressed_at = Some(now);
+                self.next_repeat = Some(t);
+            }
+        } else if dir != 0 {
+            if self.next_repeat.is_some_and(|t| now >= t) {
+                crate::bass::set_boost_level(crate::bass::boost_db() + dir as f32);
+                self.next_repeat = Some(now + Duration::from_millis(150));
+            }
+        }
+    }
+}
+
 struct VolumeKeys {
     key_hold: Hold,
     pad_hold: Hold,
+    boost_hold: BoostHold,
     lt_down: bool,
     rt_down: bool,
     suppress_lt: bool,
@@ -259,6 +308,7 @@ struct VolumeKeys {
 impl Default for VolumeKeys {
     fn default() -> Self {
         VolumeKeys { key_hold: Hold::new("Ctrl+Up", "Ctrl+Down"), pad_hold: Hold::new("RT", "LT"),
+                     boost_hold: BoostHold::new(),
                      lt_down: false, rt_down: false, suppress_lt: false, suppress_rt: false, wheel_active: false }
     }
 }
@@ -289,6 +339,14 @@ impl VolumeKeys {
             || if in_car { key_down(VK_Q) || key_down(VK_CAPITAL) } else { key_down(VK_LEFT) };
         let active = front && crate::image_base() != 0 && radio_key;
         WHEEL_OPEN.store(active, Ordering::Relaxed);
+        // Bass boost hotkeys (Ctrl+Shift+Up / Ctrl+Shift+Down) work whenever the game is in front, independent of
+        // the volume keys' toggle; the volume chord excludes Shift so the two never fire together.
+        let ctrl = key_down(VK_CONTROL);
+        let shift = key_down(VK_SHIFT);
+        let b_up = front && ctrl && shift && key_down(VK_UP);
+        let b_down = front && ctrl && shift && key_down(VK_DOWN);
+        let boost_dir = if b_up && !b_down { 1 } else if b_down && !b_up { -1 } else { 0 };
+        self.boost_hold.poll(boost_dir, now);
         if !VOLUME_ENABLED.load(Ordering::Relaxed) {
             self.key_hold.set_dir(0, now);
             self.pad_hold.set_dir(0, now);
@@ -318,10 +376,9 @@ impl VolumeKeys {
         } else { 0 };
         self.pad_hold.poll(pad_dir, now);
 
-        // Keyboard Ctrl+Up / Ctrl+Down: same mechanics, any time in the game.
-        let ctrl = key_down(VK_CONTROL);
-        let up = front && ctrl && key_down(VK_UP);
-        let down = front && ctrl && key_down(VK_DOWN);
+        // Keyboard Ctrl+Up / Ctrl+Down: same mechanics, any time in the game (Shift belongs to the bass boost chord).
+        let up = front && ctrl && !shift && key_down(VK_UP);
+        let down = front && ctrl && !shift && key_down(VK_DOWN);
         let key_dir = if up && !down { 1 } else if down && !up { -1 } else { 0 };
         self.key_hold.poll(key_dir, now);
     }

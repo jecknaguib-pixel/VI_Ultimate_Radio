@@ -40,14 +40,28 @@ Station volume starts at 100% for both car and on foot; the two levels are saved
 | VI Ultimate Radio menu | **F8** (`gui_hotkey`) | **LB + D-pad Up** (`gui_pad`) |
 | Station volume | **Ctrl + ↑ / Ctrl + ↓** — tap: 5% step; hold 0.5 s: smooth sweep (0–100 in 2.5 s) | Hold the radio wheel open (D-pad Left; in a car also Q / CapsLock, on foot ←) + **LT / RT** — same tap / hold mechanics |
 | Next / previous track | **Ctrl + → / Ctrl + ←** (while the station is playing) | Hold **D-pad Left** + **B / X** (XInput) or **Circle / Square** (DualSense, DualShock 4) |
+| Bass boost | **Ctrl + Shift + ↑ / Ctrl + Shift + ↓** — tap: 1 dB; hold repeats after 0.4 s | — |
 
 The volume bar is a thin, fully rounded pill under the radio track-name panel. It appears together with the radio wheel and fades out over 0.5 s when the wheel closes (fade-in is also 0.5 s). Volume changes made outside the wheel (Ctrl+↑ / Ctrl+↓ or the F8 sliders) also show it briefly (1.5 s).
 
-The **F8** menu has three tabs:
+The **F8** menu has four tabs:
 
 - **Menu** — current source, track and volume; source selection; Play / Pause / Next / Previous; launch the app.
-- **Settings** — autostart, pause on start, menu key and combo, radio volume in a car (all stations) and on-foot station volume.
-- **Help** — short notes on sources, volume and controls.
+- **Settings** — autostart, pause on start, menu key and combo, station volume (radio volume in a car for all stations and on-foot station volume) and a shortcut to the Bass tab.
+- **Bass** — car/camera bass shake toggle, bass threshold, shake strength, motion blur toggle, bass boost slider and boost hotkeys.
+- **Help** — short notes on sources, volume, bass and controls.
+
+## Bass shake and boost
+
+Everything in this section works only for **VI Ultimate Radio** audio while you are in the player's car; native stations, NPC cars and world radios are never touched.
+
+- **Analyzer** — the final 48 kHz audio blocks are filtered into three bands (kick 28–90 Hz, bass line 60–170 Hz, sub-bass 22–55 Hz). A 2048-point Hann STFT every 256 samples (~187.5 frames/s) adds SuperFlux-style log-magnitude spectral flux over the low bins (~23–211 Hz), comparing each frame with the 3-bin frequency maximum from two hops back to reject vibrato and slow glides. Flux is normalised by a trailing median/mean threshold; a running ~6 s average normalises energy across quiet and loud masters, blended with an absolute dBFS level. The result is a smoothed sustained `energy` (25 ms attack / 250 ms release) and a fast `punch` envelope (20 ms attack / 70 ms release) for kicks and 808 hits. This keeps the reaction rhythmically useful across electronic music, hip-hop/808, rock and pop.
+- **Car body shake** — zero-mean local forces are applied to the player's vehicle (`ENTITY::APPLY_FORCE_TO_ENTITY`, scaled by mass): vertical heave plus buzz and lateral/longitudinal offsets that rock the body on its suspension (roll and pitch). Intensity follows the bass level and kick punch, scaled by `Bass threshold` / `Shake strength`.
+- **Camera shake** — one `SHAKE_SCRIPT_GLOBAL` entry (`default_third_person_recoil_shake`) is started once and its amplitude is changed smoothly through `_SET_SCRIPT_GLOBAL_SHAKE_AMPLITUDE` (no re-shake every frame, no FOV-zoom jumps, separate from the game's own explosion/recoil camera shakes). It fades out before stopping and pauses while the F8 page is open.
+- **Motion blur** — while the bass shakes the camera, `Motion blur` keeps the gameplay camera's motion blur allowance at full strength (`SET_GAMEPLAY_CAM_MAX_MOTION_BLUR_STRENGTH_THIS_UPDATE`), so the physical camera motion smears naturally. Turn it off to leave the game's own motion blur untouched.
+- **Bass boost** — a low-shelf boost (90 Hz low-pass side signal, 0…+12 dB) on VI Ultimate Radio audio, followed by a block peak limiter that keeps the boosted block under 0 dBFS. Change it in **F8 → Bass** or tap/hold **Ctrl+Shift+↑ / Ctrl+Shift+↓** (1 dB per tap, hold repeats).
+
+All bass settings live in `vi_ultimate_radio.toml` (`bass_shake`, `bass_motion_blur`, `bass_shake_threshold`, `bass_shake_strength`, `bass_boost_db`) and in **F8 → Bass**.
 
 ## Sources
 
@@ -85,7 +99,7 @@ Separate several custom sources with `;`. The player then appears in the **Custo
 
 ## Files next to the DLL
 
-- `vi_ultimate_radio.toml` — settings (edit manually or via F8 → Settings).
+- `vi_ultimate_radio.toml` — settings (edit manually or via F8 → Settings / Bass).
 - `vi_ultimate_radio_level.txt`, `vi_ultimate_radio_portable_level.txt` — radio volume in a car (all stations) and on-foot station volume.
 - `vi_ultimate_radio.log` — diagnostic log.
 - `vi_ultimate_radio_volume.txt` — saved app volume in case of a crash.
@@ -107,6 +121,11 @@ controller_skip = true          # gamepad track skipping (hold radio wheel + B /
 keyboard_skip = true            # keyboard track skipping (Ctrl+Right / Ctrl+Left)
 station_volume = true           # station volume controls (Ctrl+Up/Down and LT/RT)
 car_volume_all_stations = true  # car level regulates every station in the player's own car (not NPC/world, not the game's radio setting)
+bass_shake = true               # bass shakes the player's car body and camera (VI Ultimate Radio only)
+bass_motion_blur = true         # keep full gameplay motion blur allowed while the camera shakes
+bass_shake_threshold = 30       # 0-100: bass below this does not shake
+bass_shake_strength = 50        # 0-100: shake intensity (car body + camera)
+bass_boost_db = 0.0             # low-shelf bass boost 0..12 dB with limiter (Ctrl+Shift+Up/Down)
 album_art = false               # track cover instead of the station icon on the wheel
 volume_db = 0.0                 # overall station level relative to game stations, dB (-20..10)
 normalize_local_files = true    # Spotify local file loudness normalization

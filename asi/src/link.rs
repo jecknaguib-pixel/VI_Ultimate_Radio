@@ -133,6 +133,10 @@ struct Link {
     session_seen: bool,             // a media session of the current source was seen (its loss is then transient)
     fresh_kick_tried: bool,         // already pressed play once for this freshly running app with no session
     last_wheel_open: bool,          // radio wheel hold on the previous tick (HUD volume bar visibility)
+    last_bass_seq: u32,             // bass snapshot sequence seen on the previous tick
+    bass_fresh_at: Option<Instant>, // when the bass snapshot last advanced (stale = station not playing)
+    last_bass_amount: f32,          // last shake amount emitted to the Luau camera shake
+    last_bass_emit: Instant,
 }
 
 static FILES_STARTED: AtomicBool = AtomicBool::new(false);
@@ -178,7 +182,8 @@ fn run() {
                        was_playing: false, loud, local: None, local_until: None,
                        art: crate::art::Art::new(toml_bool(&toml, "album_art").unwrap_or(false)), diag: crate::diag::Diag::new(),
                        manual_pause: false, source_id: String::new(), session_seen: false, fresh_kick_tried: false,
-                       last_wheel_open: false };
+                       last_wheel_open: false, last_bass_seq: 0, bass_fresh_at: None, last_bass_amount: 0.0,
+                       last_bass_emit: Instant::now() };
     crate::source::ensure_autostart();
     l.pause_on_start = toml_bool(&toml, "pause_on_start").unwrap_or(true);
     if l.pause_on_start { l.start_check = Some(Instant::now() + START_CHECK); } else { log(&format!("link: pause_on_start = false: {} playing outside the game is left alone", crate::source::label())); }
@@ -441,6 +446,33 @@ impl Link {
             self.last_wheel_open = wheel_open;
             crate::vise_bridge::emit_wheel_event(wheel_open);
             log(&format!("hud: radio wheel {}", if wheel_open { "open" } else { "closed" }));
+        }
+        // Bass shake: our station's low-frequency envelope -> amount 0..1 for the Luau gameplay-camera shake.
+        // Only while in the player's car and while the car radio is actually playing our station; stale snapshots
+        // (station not playing / game paused) decay to zero.
+        let bass = crate::bass::snapshot();
+        if bass.seq != self.last_bass_seq {
+            self.last_bass_seq = bass.seq;
+            self.bass_fresh_at = Some(Instant::now());
+        }
+        let fresh = self.bass_fresh_at.is_some_and(|t| t.elapsed() < Duration::from_millis(120));
+        let car_ours = crate::volume::in_car() && crate::cargain::car_clone_active();
+        let amount = if crate::bass::shake_enabled() && car_ours && fresh {
+            crate::bass::shake_amount(bass.level, crate::bass::shake_threshold(), crate::bass::shake_strength())
+        } else {
+            0.0
+        };
+        let was_shaking = self.last_bass_amount > 0.0;
+        if (amount > 0.0) != was_shaking {
+            log(&format!("bass: shake {} (level {:.2}, amount {:.2}, in_car {}, car plays ours {})",
+                if amount > 0.0 { "start" } else { "stop" }, bass.level, amount, crate::volume::in_car(), car_ours));
+        }
+        let changed = (amount - self.last_bass_amount).abs() > 0.002;
+        let heartbeat = amount > 0.0 && self.last_bass_emit.elapsed() >= Duration::from_millis(50);
+        if changed || heartbeat {
+            crate::vise_bridge::emit_bass_event(amount, if amount > 0.0 { bass.punch } else { 0.0 });
+            self.last_bass_amount = amount;
+            self.last_bass_emit = Instant::now();
         }
         let skips = crate::pad::take(); // controller presses (pad.rs): acted on below, or dropped
         let hook = crate::inject::installed();
