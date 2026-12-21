@@ -369,8 +369,13 @@ fn start_up() -> u32 { unsafe {
     if false { if let Err(e) = smh_dbg::install(base) { log(&format!("smh: diagnostics not installed: {e}")); } }
     // bass-driven body flex: hook the deformation solver (0x490AE0) and deform [container+0x140]
     if let Err(e) = deform::install(base) { log(&format!("deform: vertex hook not installed: {e}")); }
-    // hair: bass-driven skeleton matrix shake -> the real GPU hair sim sways with inertia (0x4DA5740)
-    if let Err(e) = head_bass::install(base) { log(&format!("head bass: hook not installed: {e}")); }
+    // hair: the hair pass follows the skeleton world matrix, so hair motion always moves the whole
+    // body; the skeleton-matrix shake stays off unless explicitly enabled in the config.
+    if crate::source::config_bool("hair_shake_root", false) {
+        if let Err(e) = head_bass::install(base) { log(&format!("head bass: hook not installed: {e}")); }
+    } else {
+        log("hair local: skeleton shake disabled (hair_shake_root = false)");
+    }
     // item 5: the dance follows the Spotify song's tempo (beat.rs captures Spotify's audio, and feeds inject's ring)
     beat::start();
     // step 3: the wheel icon (embedded PNG, optionally overridden by icon_rgba.bin next to the DLL); 1/2/8 = not there yet.

@@ -33,7 +33,6 @@ local state = {
     hair_strength = 100,
     hair_swirl = 70,
     hair_updraft = 0,
-    hair_wet = 100,
     bass_deform = true,
     bass_deform_strength = 80,
     debug_log = false,
@@ -1011,16 +1010,14 @@ local function build_help_rows(): { any }
     return rows
 end
 
--- Hair wind (experimental). GTA VI hair is a GPU strand simulation (smh_sim_*); it reacts to the
--- real wind vector, wetness and head motion. The ASI (hair.rs) writes a scripted turbulent /
--- swirling / updraft vector into CWind so the Wind context and air drag/turbulence act on the
--- strands. Weather and hair wetness are optional layers.
+-- Hair effect near the car (experimental). GTA VI hair is a GPU strand simulation (smh_sim_*)
+-- anchored to the ped's skeleton; the ASI (head_bass.rs / hair.rs) oscillates the skeleton with
+-- the bass envelope and the strands follow with inertia. The effect is purely motion-based.
 local HAIR_MODE_KEYS = { "breeze", "gale", "swirl", "freefall", "storm" }
 local HAIR_MODE_LABELS = { "Breeze", "Gale", "Swirl", "Freefall", "Storm" }
 local HAIR_DOOR_FULL = 1.5          -- metres from the car doors: full hair effect
 local HAIR_DOOR_ZERO = 5.0          -- metres from the car doors: effect fades out
 local HAIR_DOOR_CLOSED = 0.2        -- closed door: 5x weaker (1/5)
-local HAIR_FLUFF_DECAY_S = 60.0     -- seconds for the built-up fluff/wetness to fade to normal
 -- Door handle points in vehicle local space (x right, y forward, z up): FL, FR, RL, RR.
 local HAIR_DOOR_POINTS = {
     { -0.85, 0.25, 0.55 },
@@ -1029,7 +1026,7 @@ local HAIR_DOOR_POINTS = {
     { 0.85, -0.75, 0.55 },
 }
 local hair_ctl = {
-    clock = 0, last_send = -10, last_wet = -10, wet_applied = 0.0, was_on = false,
+    clock = 0, last_send = -10, was_on = false,
     near = 0.0, door_open = false, eff = 0.0, bass_gate = 0.0, fluff = 0.0, dbg_t = -10,
     head_bone = -1, head_h = -1.0, ped_mode = -999, crouched = false, stand_h = nil, ped = nil,
 }
@@ -1194,10 +1191,6 @@ local function hair_send_state(strength: number, on: boolean)
     })
 end
 
-local function hair_apply_wet(ped: string, wet: number)
-    pcall(vise.native.call, "PED::_SET_PED_HAIR_WETNESS", "h,f32->", ped, wet)
-end
-
 local function build_hair_rows(): { any }
     local rows: { any } = {}
     table.insert(rows, UI.info(T("author"), T("by")))
@@ -1239,9 +1232,7 @@ hair_reset_all = function()
     state.hair_strength = 100
     state.hair_swirl = 70
     state.hair_updraft = 0
-    state.hair_wet = 100
     hair_ctl.last_send = -10
-    hair_ctl.last_wet = -10
     hair_ctl.was_on = false
     hair_ctl.fluff = 0.0
     send({ cmd = "hair", on = false })
@@ -1452,10 +1443,6 @@ if type(vise) == "table" and type(vise.on_unload) == "function" then
         send({ cmd = "vis", on = false })
         send({ cmd = "hair", on = false })
         if deform_reset ~= nil then deform_reset() end
-        if hair_ctl.wet_applied > 0.001 and type(vise) == "table" and type(vise.native) == "table" and type(vise.native.call) == "function" then
-            local okp, ped = pcall(vise.native.call, "PLAYER::PLAYER_PED_ID", "->h")
-            if okp and type(ped) == "string" and ped ~= "" then hair_apply_wet(ped, 0.0) end
-        end
         if menu_blocked then
             set_player_controls(true)
             menu_blocked = false
@@ -1927,9 +1914,6 @@ local function update_hair(dt: number)
         send({ cmd = "hair", on = false })
         hair_ctl.was_on = false
     end
-    -- VEHICLE/PED wetness (PED::_SET_PED_HAIR_WETNESS) turned out to be ped sweat/wetness that
-    -- also marks the clothes, not hair fluff. The hair effect no longer uses it; clear any value
-    -- left over from an earlier build once.
     local drive = math.clamp(bass_shake.cur * (0.75 + 0.55 * bass_shake.punch), 0.0, 1.0)
     hair_ctl.fluff = 0.0
     hair_ctl.applied = 0.0
@@ -1938,18 +1922,6 @@ local function update_hair(dt: number)
         vise.log(string.format("hair dbg: near=%.2f door_open=%s crouch=%s eff=%.3f bass=%.2f in_car=%s head_h=%.2f bone=%s mode=%s",
             near, tostring(door_open), tostring(crouch), eff, bass_shake.cur, tostring(bass_shake.in_car),
             hair_ctl.head_h or -1.0, tostring(hair_ctl.head_bone or -1), tostring(hair_ctl.ped_mode or -999)))
-    end
-    if hair_ctl.wet_applied > 0.001 and type(vise) == "table" and type(vise.native) == "table" and type(vise.native.call) == "function" then
-        local okn, ped = pcall(vise.native.call, "PLAYER::PLAYER_PED_ID", "->h")
-        local valid = okn and type(ped) == "string" and ped ~= ""
-        if valid and type(vise.native.handle_valid) == "function" then
-            local okv, hv = pcall(vise.native.handle_valid, ped)
-            valid = okv and hv == true
-        end
-        if valid then
-            hair_apply_wet(ped, 0.0)
-            hair_ctl.wet_applied = 0.0
-        end
     end
 end
 

@@ -66,13 +66,9 @@ Everything in this section works only for **VI Ultimate Radio** audio while you 
 
 All bass settings live in `vi_ultimate_radio.toml` (`bass_shake`, `bass_motion_blur`, `bass_shake_threshold`, `bass_shake_strength`, `bass_shake_buzz`, `bass_boost_db`) and in **F8 → Bass**; the body-deformation toggle and strength are adjusted in **F8 → Bass** for the current session.
 
-## Hair effect near the car
+## Hair effect near the car (experimental, off by default)
 
-An experimental effect driven by the **VI Ultimate Radio** bass envelope (never by native stations, NPCs or the world):
-
-- **Where it works** — in the car or on foot within **1.5 m** of the car's doors at full strength; it fades smoothly from 1.5 m to **5 m** and is off beyond 5 m. An **open door** gives full strength, a **closed door** ×0.2. **Crouching** right at the door (≤ 1.5 m) doubles it (×2). With **Bass reactive** on, strength also follows the bass (steady while near the car when off).
-- **What it does** — GTA VI hair is a GPU strand simulation anchored to the ped's skeleton. The mod hooks the per-frame animation apply of the player's skeleton and oscillates the model-pose translation of the hair anchor bones (the bones the hair binding reads every frame) with the bass envelope: a slow vertical whip plus fast 5–9 Hz jitter. The strand simulation follows the anchors with inertia, so the hair lags, whips, flares and lifts relative to the head while the body and head stay still; the camera, the logical position and the rest of the world are untouched.
-- **Settings** — **F8 → Hair**: enable/disable, bass reactivity, reset to defaults, plus notes on the radius and how it works. The effect is silent when the radio is paused, the F8 page is open, or you are farther than 5 m from the car.
+In 6 / VI the hair pass follows the ped's skeleton world matrix, so the hair cannot be moved on its own: the hair bones' model/local pose and the hair-binding anchor palette were verified in-game not to affect the rendered hair, and the only lever that moves it (the skeleton matrix) also moves the whole character. The bass-driven skeleton shake is therefore **off by default**; it can be re-enabled with the hidden config key `hair_shake_root = true` (the character, hair included, then bounces with the bass). The Hair tab in F8 keeps the toggles and notes for this experiment.
 
 ## Sources
 
