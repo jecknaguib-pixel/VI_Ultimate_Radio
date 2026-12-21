@@ -27,7 +27,7 @@ local state = {
     bass_shake_strength = 85,
     bass_shake_buzz = 70,
     bass_boost_db = 0,
-    hair_wind = true,
+    hair_wind = false,
     hair_bass = true,
     hair_mode = "swirl",
     hair_strength = 100,
@@ -536,131 +536,131 @@ local TR: { [string]: { [string]: string } } = {
         not_selected = "not selected", not_running = "not running", auto_tag = "[auto]", car_tag = "[car]", foot_tag = "[on foot]",
         no_source = "no source", idle = "idle",
         menu_station = "Station", menu_source = "Source", menu_volume = "Volume", menu_now = "Now playing",
-        menu_transport = "Transport", menu_play = "Play", menu_pause = "Pause", menu_next = "Next track", menu_prev = "Previous track",
-        menu_play_d = "Resume playback in the selected player (same as its Play button).",
-        menu_pause_d = "Pause playback in the selected player (same as its Pause button).",
-        menu_next_d = "Skip to the next track. Hotkey: Ctrl+Right; gamepad: radio wheel + B.",
-        menu_prev_d = "Go back to the previous track. Hotkey: Ctrl+Left; gamepad: radio wheel + X.",
+        menu_transport = "Transport", menu_play = "Play", menu_pause = "Pause", menu_next = "Next", menu_prev = "Previous",
+        menu_play_d = "Resume playback in the selected player.",
+        menu_pause_d = "Pause playback in the selected player.",
+        menu_next_d = "Next track. Keys: Ctrl+Right; pad: wheel + B.",
+        menu_prev_d = "Previous track. Keys: Ctrl+Left; pad: wheel + X.",
         menu_choose_source = "Choose source...",
-        menu_choose_source_d = "Open the Sources tab: desktop apps, browsers and local players.",
-        menu_launch = "Launch / open app",
-        menu_launch_d = "Launch or bring to front the selected player.",
+        menu_choose_source_d = "Open the Sources tab.",
+        menu_launch = "Launch player",
+        menu_launch_d = "Launch or focus the selected player.",
         menu_settings_hdr = "Settings",
         menu_bass = "Bass settings...",
-        menu_bass_d = "Shake, buzz, motion blur, bass boost and body deformation.",
+        menu_bass_d = "Shake, buzz, blur, boost and body deformation.",
         menu_hair = "Hair settings...",
-        menu_hair_d = "Hair effect near the car.",
+        menu_hair_d = "Experimental hair effect near the car.",
         menu_all = "All settings...",
         menu_all_d = "Hotkeys, volumes, language and diagnostics.",
         menu_language = "Language: %s",
-        menu_language_d = "Switch the menu language between English and Русский. Applies immediately and is saved to the config.",
+        menu_language_d = "Switch English / Русский. Saved to config.",
         src_current = "Current", src_auto = "Auto - follow active player",
-        src_auto_d = "Automatically pick whichever player is currently playing.",
+        src_auto_d = "Pick whichever player is playing.",
         src_use = "Use %s for this station.",
-        group_desktop = "Desktop apps", group_browser = "Browsers (web players)", group_local = "Local players", group_custom = "Custom players",
+        group_desktop = "Desktop apps", group_browser = "Browsers", group_local = "Local players", group_custom = "Custom players",
         set_lang = "Language / Язык",
-        set_lang_d = "Menu language.\nDefault: English.\nEnglish: English interface.\nРусский: русский интерфейс.\nApplies immediately and is saved to the config.",
-        set_autostart = "Autostart player",
-        set_autostart_d = "Start the selected player when the game starts.",
-        set_autostart_on = "the selected player launches with the game.",
-        set_autostart_off = "launch the player yourself.",
-        set_pause = "Pause on game start",
-        set_pause_d = "Pause a player that was already playing before the game started.",
-        set_pause_on = "music pauses and plays only through the station.",
-        set_pause_off = "it keeps playing outside the station until you tune in.",
+        set_lang_d = "Menu language.\nDefault: English.\nEnglish / Русский.",
+        set_autostart = "Autostart",
+        set_autostart_d = "Start the selected player with the game.",
+        set_autostart_on = "launches automatically.",
+        set_autostart_off = "start it manually.",
+        set_pause = "Pause on start",
+        set_pause_d = "Pause a player that was playing before the game.",
+        set_pause_on = "music waits for the station.",
+        set_pause_off = "keeps playing outside the station.",
         set_key = "Menu key",
-        set_key_d = "Keyboard key that opens and closes this menu.\nDefault: F8.\nChoose any key from the list, or OFF to disable the keyboard shortcut.",
-        set_pad = "Menu pad combo",
-        set_pad_d = "Gamepad combo that opens and closes this menu.\nDefault: LB+DPAD_UP.\nChoose another combo, or OFF to disable the gamepad shortcut.",
+        set_key_d = "Menu hotkey.\nDefault: F8.\nOFF disables it.",
+        set_pad = "Menu pad",
+        set_pad_d = "Gamepad combo.\nDefault: LB+DPAD_UP.\nOFF disables it.",
         set_vol_hdr = "Station volume",
-        set_vol_car = "Radio volume in a car, %",
-        set_vol_car_d = "Volume of every radio station in your own car.",
+        set_vol_car = "In car, %",
+        set_vol_car_d = "Volume of all radios in your car.",
         set_vol_car_up = "louder in the car.",
-        set_vol_car_down = "quieter in the car; 0% mutes all radios in your car.",
-        set_vol_foot = "On-foot volume (this station), %",
-        set_vol_foot_d = "Volume of VI Ultimate Radio outside a car.",
+        set_vol_car_down = "quieter; 0% mutes them.",
+        set_vol_foot = "On foot, %",
+        set_vol_foot_d = "Station volume outside a car.",
         set_vol_foot_up = "louder on foot.",
-        set_vol_foot_down = "quieter on foot; 0% mutes on foot.",
+        set_vol_foot_down = "quieter; 0% mutes.",
         set_bass_hdr = "Bass",
         set_bass = "Bass shake & boost",
-        set_bass_d = "Open the Bass tab: shake, buzz, boost and body deformation.",
+        set_bass_d = "Open the Bass tab: shake, buzz, boost and deformation.",
         set_diag_hdr = "Diagnostics",
-        set_log = "Log debug data (hair/deform)",
-        set_log_d = "Write diagnostic data to the logs (hair context, deform container, player state).",
-        set_log_on = "detailed logs for troubleshooting.",
-        set_log_off = "no diagnostic log spam.",
+        set_log = "Debug log",
+        set_log_d = "Write diagnostic data to the logs.",
+        set_log_on = "diagnostics in the log.",
+        set_log_off = "no extra log lines.",
         bass_hdr_shake = "Bass shake",
-        bass_shake = "Shake car from bass",
-        bass_shake_d = "Shake the car body and camera from the bass of VI Ultimate Radio.",
-        bass_shake_on = "the body and camera react to bass.",
+        bass_shake = "Bass shake",
+        bass_shake_d = "Shake car body and camera from the station's bass.",
+        bass_shake_on = "body and camera shake with bass.",
         bass_shake_off = "no shake.",
-        bass_thr = "Bass threshold, %",
-        bass_thr_d = "Bass level needed before the shake starts.",
-        bass_thr_up = "only louder bass triggers the shake (calmer, less sensitive).",
-        bass_thr_down = "the shake starts at quieter bass (more sensitive).",
-        bass_str = "Shake strength, %",
-        bass_str_d = "How strongly full bass shakes the car and camera.",
-        bass_str_up = "stronger shake at full bass.",
-        bass_str_down = "weaker shake; 0% turns the shake off.",
+        bass_thr = "Threshold, %",
+        bass_thr_d = "Bass level where the shake starts.",
+        bass_thr_up = "only loud bass shakes (calmer).",
+        bass_thr_down = "shakes at quieter bass (sensitive).",
+        bass_str = "Strength, %",
+        bass_str_d = "Shake strength at full bass.",
+        bass_str_up = "stronger shake (max 100%).",
+        bass_str_down = "weaker; 0% turns it off.",
         bass_buzz = "Fast buzz, %",
-        bass_buzz_d = "Fast body/panel buzz layered on the shake.",
-        bass_buzz_up = "stronger and more frequent buzz.",
-        bass_buzz_down = "smoother shake; 0% disables the buzz.",
+        bass_buzz_d = "Fast body/panel buzz over the shake.",
+        bass_buzz_up = "more frequent and stronger.",
+        bass_buzz_down = "smoother; 0% turns it off.",
         bass_blur = "Motion blur",
-        bass_blur_d = "Keep the game's motion blur allowed while the camera shakes.",
-        bass_blur_on = "motion blur works during the shake.",
-        bass_blur_off = "motion blur is suppressed during the shake.",
+        bass_blur_d = "Game motion blur while the camera shakes.",
+        bass_blur_on = "camera motion smears naturally.",
+        bass_blur_off = "no motion blur.",
         bass_boost_hdr = "Bass boost",
         bass_boost = "Bass boost, dB",
-        bass_boost_d = "Low-shelf bass boost with a limiter.",
-        bass_boost_up = "more low end (+12 dB max).",
-        bass_boost_down = "less boost; 0 dB = no boost.",
+        bass_boost_d = "Low-shelf boost with a limiter.",
+        bass_boost_up = "more low end, up to +12 dB.",
+        bass_boost_down = "less boost; 0 dB = off.",
         bass_boost_keys = "Boost hotkeys", bass_boost_keys_v = "Ctrl+Shift+Up / Down",
         bass_deform_hdr = "Body deformation",
-        bass_deform = "Deform body from bass",
-        bass_deform_d = "Body panels flex from bass while the station plays from your car.",
-        bass_deform_on = "roof, bonnet, boot and doors breathe with the bass; restored when the bass stops.",
-        bass_deform_off = "the body is restored and stays rigid.",
-        bass_deform_str = "Deform strength, %",
-        bass_deform_str_d = "How strongly bass flexes the body panels.",
-        bass_deform_str_up = "deeper panel flex (up to ~6 cm on beats at 100%).",
-        bass_deform_str_down = "subtler flex; 0% turns deformation off.",
+        bass_deform = "Body deform",
+        bass_deform_d = "Body panels flex with the bass.",
+        bass_deform_on = "roof, bonnet, doors breathe.",
+        bass_deform_off = "body stays rigid.",
+        bass_deform_str = "Deform, %",
+        bass_deform_str_d = "How deep the panels flex.",
+        bass_deform_str_up = "deeper, up to ~6 cm at 100%.",
+        bass_deform_str_down = "subtler; 0% turns it off.",
         hair_hdr = "Hair effect (experimental)",
-        hair_wind = "Hair effect near the car",
-        hair_wind_d = "Experimental hair effect near your car: in the car or within 1.5 m of its doors (fades to 5 m); open door = full, closed = 5x weaker, crouch = x2.",
-        hair_wind_on = "hair reacts near the car with the bass.",
-        hair_wind_off = "no hair effect.",
+        hair_wind = "Hair effect",
+        hair_wind_d = "Experimental hair shake near the car.",
+        hair_wind_on = "hair reacts to the bass.",
+        hair_wind_off = "hair effect is off.",
         hair_bass = "Bass reactive",
-        hair_bass_d = "Scale the hair effect with the station's bass.",
+        hair_bass_d = "Scale the effect with the bass.",
         hair_bass_on = "strength follows the bass.",
-        hair_bass_off = "steady strength while near the car.",
+        hair_bass_off = "steady strength.",
         hair_reset = "Reset hair effect",
-        hair_reset_d = "Turn the hair effect off and restore the default hair settings.",
-        hair_info_radius = "Radius", hair_info_radius_v = "Full <=1.5 m; fades to 5 m. Closed door 5x weaker. Crouch x2.",
+        hair_reset_d = "Restore default hair settings.",
+        hair_info_radius = "Radius", hair_info_radius_v = "1.5 m full, fades to 5 m; closed door x0.2; crouch x2.",
         hair_info_tip = "Tip", hair_info_tip_v = "Long or wavy hair, no hat.",
-        hair_info_how = "Status", hair_info_how_v = "Experimental: bass-driven hair motion near the car; still being tuned.",
+        hair_info_how = "Status", hair_info_how_v = "Experimental, off by default.",
         help_hdr_about = "About",
-        help_about = "VI Ultimate Radio", help_about_b = "by vzlslvt, version 0.4.0. One station for every player on this PC.",
+        help_about = "VI Ultimate Radio", help_about_b = "by vzlslvt, v0.4.0. One station for any player on this PC.",
         help_hdr_sources = "Sources",
-        help_browsers = "Browsers", help_browsers_b = "Pick the browser playing SoundCloud, YouTube Music, VK or any web player.",
-        help_local = "Local players", help_local_b = "MP3 / FLAC players with Windows media controls (WMP, AIMP, foobar2000, VLC...).",
-        help_auto = "Auto", help_auto_b = "Follows the active media session when you switch players often.",
-        help_custom = "Custom player", help_custom_b = "Add custom_sources in vi_ultimate_radio.toml: id|Label|exe.exe|smtc-id.",
+        help_browsers = "Browsers", help_browsers_b = "Browser playing SoundCloud, YouTube Music or VK.",
+        help_local = "Local", help_local_b = "MP3/FLAC players with Windows media keys: WMP, AIMP, VLC...",
+        help_auto = "Auto", help_auto_b = "Follows the active media session.",
+        help_custom = "Custom", help_custom_b = "custom_sources in TOML: id|Label|exe|smtc-id.",
         help_hdr_controls = "Controls",
         help_menu = "Menu", help_menu_b = "Press %s or %s to open this menu.",
-        help_skip = "Track skip", help_skip_b = "Ctrl+Right / Ctrl+Left, or radio wheel + B / X on a gamepad.",
+        help_skip = "Skip", help_skip_b = "Ctrl+Right / Ctrl+Left; pad: wheel + B / X.",
         help_hdr_volume = "Volume",
-        help_vol = "Station volume", help_vol_b = "Car level: all stations in your car. On foot: VI Ultimate Radio only.",
-        help_volkeys = "Volume keys", help_volkeys_b = "Ctrl+Up / Ctrl+Down, or radio wheel + LT / RT on a gamepad.",
+        help_vol = "Volume", help_vol_b = "Ctrl+Up / Ctrl+Down; pad: wheel + LT / RT. Car: all stations; on foot: this station.",
+        help_volkeys = "Volume keys", help_volkeys_b = "Ctrl+Up / Ctrl+Down, or wheel + LT / RT.",
         help_hdr_bass = "Bass",
-        help_bass = "Bass shake", help_bass_b = "Station bass rumbles the car body and camera. Tune in the Bass tab.",
-        help_boost = "Bass boost", help_boost_b = "Low-shelf boost +0..+12 dB with limiter. Ctrl+Shift+Up / Down.",
-        help_deform = "Body deformation", help_deform_b = "Panels flex from bass while the station plays from your car; restored when the bass stops. Strength: Bass tab.",
+        help_bass = "Shake", help_bass_b = "Bass rumbles the body and camera. Tune in the Bass tab.",
+        help_boost = "Boost", help_boost_b = "Low-shelf +0..+12 dB with limiter. Ctrl+Shift+Up / Down.",
+        help_deform = "Deformation", help_deform_b = "Panels flex with bass; restored when the bass stops.",
         help_hdr_hair = "Hair",
-        help_hair = "Hair effect", help_hair_b = "Experimental. Near the car: full within 1.5 m of the doors, fades to 5 m; closed door 5x weaker; crouch x2.",
+        help_hair = "Hair", help_hair_b = "Experimental, off by default (hair_shake_root in TOML).",
         help_hdr_defaults = "Defaults",
-        help_defaults = "Default values",
-        help_defaults_b = "Language: English. Radio volume: 100%. On-foot volume: 100%. Bass shake: On, threshold 15%, strength 85%, fast buzz 70%, motion blur On. Bass boost: 0 dB. Body deformation: On, strength 80%. Hair effect: On, bass reactive On. Menu key: F8. Pad: LB+DPAD_UP.",
+        help_defaults = "Defaults",
+        help_defaults_b = "Bass: On, 15%, 85%, 70%, blur, 0 dB. Deform: On, 80%. Vol 100%. F8, LB+DPAD_UP.",
     },
     ru = {
         title = "VI Ultimate Radio",
@@ -670,131 +670,131 @@ local TR: { [string]: { [string]: string } } = {
         not_selected = "не выбран", not_running = "не запущено", auto_tag = "[авто]", car_tag = "[в машине]", foot_tag = "[пешком]",
         no_source = "нет источника", idle = "ожидание",
         menu_station = "Станция", menu_source = "Источник", menu_volume = "Громкость", menu_now = "Сейчас играет",
-        menu_transport = "Управление", menu_play = "Играть", menu_pause = "Пауза", menu_next = "Следующий трек", menu_prev = "Предыдущий трек",
-        menu_play_d = "Продолжить воспроизведение в выбранном плеере (как кнопка «Играть»).",
-        menu_pause_d = "Поставить воспроизведение в выбранном плеере на паузу (как кнопка «Пауза»).",
-        menu_next_d = "Перейти к следующему треку. Горячая клавиша: Ctrl+Right; геймпад: радиоколесо + B.",
-        menu_prev_d = "Вернуться к предыдущему треку. Горячая клавиша: Ctrl+Left; геймпад: радиоколесо + X.",
+        menu_transport = "Управление", menu_play = "Играть", menu_pause = "Пауза", menu_next = "Следующий", menu_prev = "Предыдущий",
+        menu_play_d = "Продолжить воспроизведение в выбранном плеере.",
+        menu_pause_d = "Поставить воспроизведение на паузу.",
+        menu_next_d = "Следующий трек. Ctrl+Right; геймпад: колесо + B.",
+        menu_prev_d = "Предыдущий трек. Ctrl+Left; геймпад: колесо + X.",
         menu_choose_source = "Выбрать источник...",
-        menu_choose_source_d = "Открыть вкладку «Источники»: приложения, браузеры и локальные плееры.",
-        menu_launch = "Запустить приложение",
-        menu_launch_d = "Запустить выбранный плеер или развернуть его окно.",
+        menu_choose_source_d = "Открыть вкладку «Источники».",
+        menu_launch = "Запустить плеер",
+        menu_launch_d = "Запустить выбранный плеер или развернуть окно.",
         menu_settings_hdr = "Настройки",
         menu_bass = "Настройки баса...",
-        menu_bass_d = "Тряска, дребезг, размытие, усиление баса и деформация кузова.",
+        menu_bass_d = "Тряска, дребезг, размытие, буст и деформация.",
         menu_hair = "Настройки волос...",
-        menu_hair_d = "Эффект волос рядом с машиной.",
+        menu_hair_d = "Экспериментальный эффект волос у машины.",
         menu_all = "Все настройки...",
-        menu_all_d = "Горячие клавиши, громкость, язык и диагностика.",
+        menu_all_d = "Клавиши, громкость, язык и диагностика.",
         menu_language = "Язык: %s",
-        menu_language_d = "Переключить язык меню между English и Русский. Применяется сразу и сохраняется в конфиг.",
-        src_current = "Текущий", src_auto = "Авто — следовать активному плееру",
-        src_auto_d = "Автоматически выбирать плеер, который сейчас играет.",
-        src_use = "Использовать %s для этой станции.",
-        group_desktop = "Приложения", group_browser = "Браузеры (веб-плееры)", group_local = "Локальные плееры", group_custom = "Свои плееры",
+        menu_language_d = "Переключить English / Русский. Сохраняется в конфиг.",
+        src_current = "Текущий", src_auto = "Авто - активный плеер",
+        src_auto_d = "Выбирать плеер, который сейчас играет.",
+        src_use = "Использовать %s для станции.",
+        group_desktop = "Приложения", group_browser = "Браузеры", group_local = "Локальные", group_custom = "Свои плееры",
         set_lang = "Язык / Language",
-        set_lang_d = "Язык меню.\nПо умолчанию: English.\nEnglish: английский интерфейс.\nРусский: русский интерфейс.\nПрименяется сразу и сохраняется в конфиг.",
-        set_autostart = "Автозапуск плеера",
-        set_autostart_d = "Запускать выбранный плеер при старте игры.",
-        set_autostart_on = "выбранный плеер запускается вместе с игрой.",
-        set_autostart_off = "плеер нужно запускать вручную.",
-        set_pause = "Пауза при старте игры",
-        set_pause_d = "Ставить на паузу плеер, который уже играл до запуска игры.",
-        set_pause_on = "музыка встаёт на паузу и играет только через станцию.",
-        set_pause_off = "плеер продолжает играть вне станции, пока ты не переключишься на неё.",
+        set_lang_d = "Язык меню.\nПо умолчанию: English.\nEnglish / Русский.",
+        set_autostart = "Автозапуск",
+        set_autostart_d = "Запуск плеера вместе с игрой.",
+        set_autostart_on = "запускается сам.",
+        set_autostart_off = "запуск вручную.",
+        set_pause = "Пауза при старте",
+        set_pause_d = "Пауза плеера, игравшего до старта игры.",
+        set_pause_on = "музыка ждёт станцию.",
+        set_pause_off = "играет сама по себе.",
         set_key = "Клавиша меню",
-        set_key_d = "Клавиша, которая открывает и закрывает это меню.\nПо умолчанию: F8.\nВыбери любую клавишу из списка или OFF, чтобы отключить сочетание.",
-        set_pad = "Комбинация геймпада",
-        set_pad_d = "Комбинация геймпада для открытия и закрытия меню.\nПо умолчанию: LB+DPAD_UP.\nВыбери другую комбинацию или OFF, чтобы отключить.",
+        set_key_d = "Клавиша меню.\nПо умолчанию: F8.\nOFF — отключить.",
+        set_pad = "Геймпад",
+        set_pad_d = "Комбинация геймпада.\nПо умолчанию: LB+DPAD_UP.\nOFF — отключить.",
         set_vol_hdr = "Громкость станции",
-        set_vol_car = "Громкость радио в машине, %",
-        set_vol_car_d = "Громкость всех радиостанций в твоей машине.",
+        set_vol_car = "В машине, %",
+        set_vol_car_d = "Громкость всех радио в машине.",
         set_vol_car_up = "громче в машине.",
-        set_vol_car_down = "тише в машине; 0% — все радио в машине выключены.",
-        set_vol_foot = "Громкость пешком (эта станция), %",
-        set_vol_foot_d = "Громкость VI Ultimate Radio вне машины.",
+        set_vol_car_down = "тише; 0% — без звука.",
+        set_vol_foot = "Пешком, %",
+        set_vol_foot_d = "Громкость станции пешком.",
         set_vol_foot_up = "громче пешком.",
-        set_vol_foot_down = "тише пешком; 0% — выключено пешком.",
+        set_vol_foot_down = "тише; 0% — без звука.",
         set_bass_hdr = "Бас",
         set_bass = "Тряска и усиление баса",
-        set_bass_d = "Открыть вкладку «Бас»: тряска, дребезг, усиление и деформация кузова.",
+        set_bass_d = "Открыть вкладку «Бас»: тряска, дребезг, буст и деформация.",
         set_diag_hdr = "Диагностика",
-        set_log = "Писать отладочные логи (волосы/деформация)",
-        set_log_d = "Писать диагностику в логи (контекст волос, контейнер деформации, состояние игрока).",
-        set_log_on = "подробные логи для отладки.",
-        set_log_off = "без отладочных записей.",
+        set_log = "Логи отладки",
+        set_log_d = "Подробные логи для отладки.",
+        set_log_on = "диагностика в логе.",
+        set_log_off = "без лишних записей.",
         bass_hdr_shake = "Тряска от баса",
-        bass_shake = "Трясти машину от баса",
-        bass_shake_d = "Тряска кузова и камеры от баса VI Ultimate Radio.",
-        bass_shake_on = "кузов и камера реагируют на бас.",
+        bass_shake = "Тряска от баса",
+        bass_shake_d = "Тряска кузова и камеры от баса.",
+        bass_shake_on = "кузов и камера трясутся.",
         bass_shake_off = "тряски нет.",
-        bass_thr = "Порог баса, %",
-        bass_thr_d = "Уровень баса, при котором начинается тряска.",
-        bass_thr_up = "тряска начинается только от более громкого баса (спокойнее, менее чувствительно).",
-        bass_thr_down = "тряска начинается уже от тихого баса (чувствительнее).",
-        bass_str = "Сила тряски, %",
-        bass_str_d = "Насколько сильно полный бас трясёт машину и камеру.",
-        bass_str_up = "сильнее тряска на полном басе.",
-        bass_str_down = "слабее тряска; 0% — тряска выключена.",
-        bass_buzz = "Быстрый дребезг, %",
-        bass_buzz_d = "Быстрый дребезг кузова и панелей поверх тряски.",
-        bass_buzz_up = "дребезг сильнее и чаще.",
-        bass_buzz_down = "тряска плавнее; 0% — дребезг выключен.",
-        bass_blur = "Размытие движения",
-        bass_blur_d = "Разрешать игровое размытие движения, пока камера трясётся.",
-        bass_blur_on = "размытие движения работает во время тряски.",
-        bass_blur_off = "размытие движения подавляется во время тряски.",
+        bass_thr = "Порог, %",
+        bass_thr_d = "С какого баса начинается тряска.",
+        bass_thr_up = "реже, нужен громкий бас.",
+        bass_thr_down = "чаще, чувствительнее.",
+        bass_str = "Сила, %",
+        bass_str_d = "Сила тряски на полном басе.",
+        bass_str_up = "сильнее, до 100%.",
+        bass_str_down = "слабее; 0% — выкл.",
+        bass_buzz = "Дребезг, %",
+        bass_buzz_d = "Дребезг кузова поверх тряски.",
+        bass_buzz_up = "чаще и сильнее.",
+        bass_buzz_down = "плавнее; 0% — выкл.",
+        bass_blur = "Размытие",
+        bass_blur_d = "Игровое размытие камеры при тряске.",
+        bass_blur_on = "камера смазывается от движения.",
+        bass_blur_off = "без размытия.",
         bass_boost_hdr = "Усиление баса",
-        bass_boost = "Усиление баса, дБ",
-        bass_boost_d = "Низкочастотное усиление баса с лимитером.",
-        bass_boost_up = "больше низа (максимум +12 дБ).",
-        bass_boost_down = "меньше усиления; 0 дБ — без усиления.",
-        bass_boost_keys = "Горячие клавиши усиления", bass_boost_keys_v = "Ctrl+Shift+Up / Down",
+        bass_boost = "Бас-буст, дБ",
+        bass_boost_d = "Низкочастотный буст с лимитером.",
+        bass_boost_up = "больше низа, до +12 дБ.",
+        bass_boost_down = "меньше; 0 дБ — выкл.",
+        bass_boost_keys = "Горячие клавиши буста", bass_boost_keys_v = "Ctrl+Shift+Up / Down",
         bass_deform_hdr = "Деформация кузова",
-        bass_deform = "Деформировать кузов от баса",
-        bass_deform_d = "Панели кузова гнутся от баса, пока станция играет из твоей машины.",
-        bass_deform_on = "крыша, капот, багажник и двери «дышат» от баса; при остановке баса форма возвращается.",
-        bass_deform_off = "кузов возвращается в норму и остаётся жёстким.",
-        bass_deform_str = "Сила деформации, %",
-        bass_deform_str_d = "Насколько сильно бас гнёт панели кузова.",
-        bass_deform_str_up = "глубже прогиб панелей (до ~6 см на битах при 100%).",
-        bass_deform_str_down = "прогиб слабее; 0% — деформация выключена.",
+        bass_deform = "Деформация",
+        bass_deform_d = "Панели кузова гнутся от баса.",
+        bass_deform_on = "крыша, капот, двери «дышат».",
+        bass_deform_off = "кузов остаётся жёстким.",
+        bass_deform_str = "Деформация, %",
+        bass_deform_str_d = "Глубина прогиба панелей.",
+        bass_deform_str_up = "глубже, до ~6 см на 100%.",
+        bass_deform_str_down = "слабее; 0% — выкл.",
         hair_hdr = "Эффект волос (экспериментально)",
-        hair_wind = "Эффект волос у машины",
-        hair_wind_d = "Экспериментальный эффект волос рядом с машиной: в машине или в 1.5 м от дверей (затухает до 5 м); открытая дверь — полный, закрытая — в 5 раз слабее, присед — x2.",
-        hair_wind_on = "волосы реагируют у машины вместе с басом.",
-        hair_wind_off = "эффекта волос нет.",
+        hair_wind = "Эффект волос",
+        hair_wind_d = "Экспериментальная тряска волос у машины.",
+        hair_wind_on = "волосы реагируют на бас.",
+        hair_wind_off = "эффект выключен.",
         hair_bass = "Реакция на бас",
-        hair_bass_d = "Масштабировать эффект волос громкостью баса станции.",
-        hair_bass_on = "сила следует за басом.",
-        hair_bass_off = "постоянная сила, пока ты рядом с машиной.",
-        hair_reset = "Сбросить эффект волос",
-        hair_reset_d = "Выключить эффект волос и вернуть настройки волос по умолчанию.",
-        hair_info_radius = "Радиус", hair_info_radius_v = "Полный <=1.5 м; затухает до 5 м. Закрытая дверь в 5 раз слабее. Присед x2.",
+        hair_bass_d = "Сила эффекта следует за басом.",
+        hair_bass_on = "следует за басом.",
+        hair_bass_off = "постоянная сила.",
+        hair_reset = "Сброс эффекта волос",
+        hair_reset_d = "Вернуть настройки волос по умолчанию.",
+        hair_info_radius = "Радиус", hair_info_radius_v = "1.5 м полный, до 5 м затухает; дверь x0.2; присед x2.",
         hair_info_tip = "Совет", hair_info_tip_v = "Длинные или волнистые волосы, без шапки.",
-        hair_info_how = "Статус", hair_info_how_v = "Экспериментально: движение волос от баса у машины; ещё настраивается.",
+        hair_info_how = "Статус", hair_info_how_v = "Эксперимент, выключен по умолчанию.",
         help_hdr_about = "О моде",
-        help_about = "VI Ultimate Radio", help_about_b = "от vzlslvt, версия 0.4.0. Одна станция для любого плеера на этом ПК.",
+        help_about = "О моде", help_about_b = "VI Ultimate Radio от vzlslvt, 0.4.0. Одна станция для любого плеера на ПК.",
         help_hdr_sources = "Источники",
-        help_browsers = "Браузеры", help_browsers_b = "Выбери браузер, в котором играет SoundCloud, YouTube Music, VK или любой веб-плеер.",
-        help_local = "Локальные плееры", help_local_b = "Плееры MP3 / FLAC с медиа-кнопками Windows (WMP, AIMP, foobar2000, VLC...).",
-        help_auto = "Авто", help_auto_b = "Следует за активным плеером, если ты часто их переключаешь.",
-        help_custom = "Свой плеер", help_custom_b = "Добавь custom_sources в vi_ultimate_radio.toml: id|Название|exe.exe|smtc-id.",
+        help_browsers = "Браузеры", help_browsers_b = "Браузер, где играет SoundCloud, YouTube Music или VK.",
+        help_local = "Плееры", help_local_b = "Плееры MP3/FLAC с кнопками Windows: WMP, AIMP, VLC...",
+        help_auto = "Авто", help_auto_b = "Следует за активным плеером.",
+        help_custom = "Свой", help_custom_b = "custom_sources в TOML: id|Название|exe|smtc-id.",
         help_hdr_controls = "Управление",
-        help_menu = "Меню", help_menu_b = "Нажми %s или %s, чтобы открыть это меню.",
-        help_skip = "Переключение треков", help_skip_b = "Ctrl+Right / Ctrl+Left или радиоколесо + B / X на геймпаде.",
+        help_menu = "Меню", help_menu_b = "Нажми %s или %s, чтобы открыть меню.",
+        help_skip = "Треки", help_skip_b = "Ctrl+Right / Ctrl+Left; геймпад: колесо + B / X.",
         help_hdr_volume = "Громкость",
-        help_vol = "Громкость станции", help_vol_b = "В машине: все станции. Пешком: только VI Ultimate Radio.",
-        help_volkeys = "Клавиши громкости", help_volkeys_b = "Ctrl+Up / Ctrl+Down или радиоколесо + LT / RT на геймпаде.",
+        help_vol = "Звук", help_vol_b = "Ctrl+Up / Ctrl+Down; геймпад: колесо + LT / RT. В машине — все станции, пешком — эта.",
+        help_volkeys = "Клавиши громкости", help_volkeys_b = "Ctrl+Up / Ctrl+Down или колесо + LT / RT.",
         help_hdr_bass = "Бас",
-        help_bass = "Тряска от баса", help_bass_b = "Бас станции трясёт кузов и камеру. Настраивается во вкладке «Бас».",
-        help_boost = "Усиление баса", help_boost_b = "Низкочастотное усиление +0..+12 дБ с лимитером. Ctrl+Shift+Up / Down.",
-        help_deform = "Деформация кузова", help_deform_b = "Панели гнутся от баса, пока станция играет из твоей машины; при остановке баса форма возвращается. Сила — во вкладке «Бас».",
+        help_bass = "Тряска", help_bass_b = "Бас трясёт кузов и камеру. Настройка — вкладка «Бас».",
+        help_boost = "Буст", help_boost_b = "Низкочастотный буст +0..+12 дБ с лимитером. Ctrl+Shift+Up / Down.",
+        help_deform = "Кузов", help_deform_b = "Панели гнутся от баса; форма возвращается при остановке.",
         help_hdr_hair = "Волосы",
-        help_hair = "Эффект волос", help_hair_b = "Экспериментально. У машины: полный в 1.5 м от дверей, затухает до 5 м; закрытая дверь в 5 раз слабее; присед x2.",
-        help_hdr_defaults = "Значения по умолчанию",
-        help_defaults = "Значения по умолчанию",
-        help_defaults_b = "Язык: English. Громкость в машине: 100%. Громкость пешком: 100%. Тряска от баса: Вкл, порог 15%, сила 85%, быстрый дребезг 70%, размытие движения Вкл. Усиление баса: 0 дБ. Деформация кузова: Вкл, сила 80%. Эффект волос: Вкл, реакция на бас Вкл. Клавиша меню: F8. Геймпад: LB+DPAD_UP.",
+        help_hair = "Волосы", help_hair_b = "Эксперимент, выключен по умолчанию (hair_shake_root в TOML).",
+        help_hdr_defaults = "По умолчанию",
+        help_defaults = "По умолчанию",
+        help_defaults_b = "Бас: Вкл, 15%, 85%, 70%, размытие, 0 дБ. Деформация: Вкл, 80%. Громкость 100%. F8, LB+DPAD_UP.",
     },
 }
 
@@ -818,6 +818,27 @@ end
 local function tip_toggle(desc: string, def_on: boolean, on_txt: string, off_txt: string): string
     return desc .. "\n" .. T("ui_default") .. ": " .. (if def_on then T("ui_on") else T("ui_off"))
         .. "\n" .. T("ui_on") .. ": " .. on_txt .. "\n" .. T("ui_off") .. ": " .. off_txt
+end
+
+-- E (next tab) also fires the game's own "right" menu action, so switching tabs would change the
+-- selected row's value (e.g. flip the language, bump a slider). Ignore row changes right after a
+-- tab switch and rebuild the rows to reset the widget.
+local menu_clock, last_page_tab, tab_switched_at = 0, 1, -10
+local function tab_guard(): boolean
+    if UI.input ~= nil and (UI.input.pressed("tab_right") or UI.input.pressed("tab_left")) then
+        return true
+    end
+    return menu_clock - tab_switched_at < 0.25
+end
+local function on_row(fn: any): any
+    return function(...: any)
+        if tab_guard() then
+            rebuild_pending = true
+            rebuild_next = 0
+            return
+        end
+        return fn(...)
+    end
 end
 
 local function apply_language()
@@ -844,168 +865,125 @@ end
 
 local function build_menu_rows(): { any }
     local rows: { any } = {}
-    table.insert(rows, UI.info(T("author"), T("by")))
     table.insert(rows, UI.info(state.station or "VI Ultimate Radio", state.status or T("idle")))
     table.insert(rows, UI.info(T("menu_source"), (state.label or T("not_selected")) .. (state.mode == "auto" and ("  " .. T("auto_tag")) or "")))
-    table.insert(rows, UI.info(T("menu_volume"), tostring(state.volume or 100) .. "%" .. (state.in_car and ("  " .. T("car_tag")) or ("  " .. T("foot_tag")))))
     table.insert(rows, UI.action(T("menu_now"), nil, { desc = now_line() }))
-    table.insert(rows, UI.header(T("menu_transport")))
     table.insert(rows, UI.action(T("menu_play"), function() send({ cmd = "play" }) end, { desc = T("menu_play_d") }))
     table.insert(rows, UI.action(T("menu_pause"), function() send({ cmd = "pause" }) end, { desc = T("menu_pause_d") }))
     table.insert(rows, UI.action(T("menu_next"), function() send({ cmd = "next" }) end, { desc = T("menu_next_d") }))
     table.insert(rows, UI.action(T("menu_prev"), function() send({ cmd = "prev" }) end, { desc = T("menu_prev_d") }))
-    table.insert(rows, UI.header(T("menu_station")))
     table.insert(rows, UI.action(T("menu_choose_source"), function()
         if page ~= nil then page:set_tab(SOURCES_TAB) end
     end, { desc = T("menu_choose_source_d") }))
     table.insert(rows, UI.action(T("menu_launch"), function() send({ cmd = "launch", source = state.source }) end, { desc = T("menu_launch_d") }))
-    table.insert(rows, UI.header(T("menu_settings_hdr")))
     table.insert(rows, UI.action(T("menu_bass"), function()
         if page ~= nil then page:set_tab(BASS_TAB) end
     end, { desc = T("menu_bass_d") }))
-    table.insert(rows, UI.action(T("menu_hair"), function()
-        if page ~= nil then page:set_tab(HAIR_TAB) end
-    end, { desc = T("menu_hair_d") }))
     table.insert(rows, UI.action(T("menu_all"), function()
         if page ~= nil then page:set_tab(SETTINGS_TAB) end
     end, { desc = T("menu_all_d") }))
     local cur_lang = state.lang or "en"
-    table.insert(rows, UI.action(T("menu_language", LANG_LABELS[cur_lang] or cur_lang), function()
+    table.insert(rows, UI.action(T("menu_language", LANG_LABELS[cur_lang] or cur_lang), on_row(function()
         set_language(if cur_lang == "ru" then "en" else "ru")
-    end, { desc = T("menu_language_d") }))
+    end), { desc = T("menu_language_d") }))
     return rows
 end
 
 local function build_sources_rows(): { any }
     local rows: { any } = {}
-    table.insert(rows, UI.info(T("src_current"), (state.label or T("not_selected")) .. (state.mode == "auto" and ("  " .. T("auto_tag")) or "")))
     table.insert(rows, UI.action(T("src_auto"), function()
         send({ cmd = "select", source = "auto" })
     end, { desc = T("src_auto_d") }))
-
-    local groups = { "desktop", "browser", "local", "custom" }
-    local by_group: { [string]: { any } } = { desktop = {}, browser = {}, ["local"] = {}, custom = {} }
     for _, s in ipairs(state.sources or {}) do
-        local g = if by_group[s.group] ~= nil then s.group else "desktop"
-        table.insert(by_group[g], s)
-    end
-    for _, g in ipairs(groups) do
-        if #by_group[g] > 0 then
-            table.insert(rows, UI.header(T("group_" .. g)))
-            for _, s in ipairs(by_group[g]) do
-                local mark = if s.current then "  *" else ""
-                local status = if s.running then "" else ("  (" .. T("not_running") .. ")")
-                table.insert(rows, UI.action(s.label .. mark .. status, function()
-                    send({ cmd = "select", source = s.id })
-                end, { desc = T("src_use", s.label) }))
-            end
-        end
+        local mark = if s.current then "  *" else ""
+        local status = if s.running then "" else ("  (" .. T("not_running") .. ")")
+        table.insert(rows, UI.action(s.label .. mark .. status, function()
+            send({ cmd = "select", source = s.id })
+        end, { desc = T("src_use", s.label) }))
     end
     return rows
 end
 
 local function build_settings_rows(): { any }
     local rows: { any } = {}
-    table.insert(rows, UI.info(T("author"), T("by")))
-    table.insert(rows, UI.choice(T("set_lang"), { "English", "Русский" }, if (state.lang or "en") == "ru" then 2 else 1, function(_, idx)
+    table.insert(rows, UI.choice(T("set_lang"), { "English", "Русский" }, if (state.lang or "en") == "ru" then 2 else 1, on_row(function(_, idx)
         set_language(if idx == 2 then "ru" else "en")
-    end, { desc = T("set_lang_d") }))
-    table.insert(rows, UI.toggle(T("set_autostart"), state.autostart, function(v)
+    end), { desc = T("set_lang_d") }))
+    table.insert(rows, UI.toggle(T("set_autostart"), state.autostart, on_row(function(v)
         send({ cmd = "set", key = "autostart", value = if v then "true" else "false" })
-    end, { desc = tip_toggle(T("set_autostart_d"), true, T("set_autostart_on"), T("set_autostart_off")) }))
-    table.insert(rows, UI.toggle(T("set_pause"), state.pause_on_start, function(v)
+    end), { desc = tip_toggle(T("set_autostart_d"), true, T("set_autostart_on"), T("set_autostart_off")) }))
+    table.insert(rows, UI.toggle(T("set_pause"), state.pause_on_start, on_row(function(v)
         send({ cmd = "set", key = "pause_on_start", value = if v then "true" else "false" })
-    end, { desc = tip_toggle(T("set_pause_d"), true, T("set_pause_on"), T("set_pause_off")) }))
-    table.insert(rows, UI.choice(T("set_key"), KEY_OPTIONS, find_option(KEY_OPTIONS, state.hotkey), function(text)
+    end), { desc = tip_toggle(T("set_pause_d"), true, T("set_pause_on"), T("set_pause_off")) }))
+    table.insert(rows, UI.choice(T("set_key"), KEY_OPTIONS, find_option(KEY_OPTIONS, state.hotkey), on_row(function(text)
         send({ cmd = "set", key = "gui_hotkey", value = text })
-    end, { desc = T("set_key_d") }))
-    table.insert(rows, UI.choice(T("set_pad"), PAD_OPTIONS, find_option(PAD_OPTIONS, state.pad), function(text)
+    end), { desc = T("set_key_d") }))
+    table.insert(rows, UI.choice(T("set_pad"), PAD_OPTIONS, find_option(PAD_OPTIONS, state.pad), on_row(function(text)
         send({ cmd = "set", key = "gui_pad", value = text })
-    end, { desc = T("set_pad_d") }))
-    table.insert(rows, UI.header(T("set_vol_hdr")))
+    end), { desc = T("set_pad_d") }))
     table.insert(rows, UI.slider(T("set_vol_car"), { min = 0, max = 100, step = 5, value = state.vol_car or 100, format = "%d",
-        desc = tip_slider(T("set_vol_car_d"), "100%", T("set_vol_car_up"), T("set_vol_car_down")) }, function(v)
+        desc = tip_slider(T("set_vol_car_d"), "100%", T("set_vol_car_up"), T("set_vol_car_down")) }, on_row(function(v)
         send({ cmd = "volume", car = true, value = tostring(math.floor(v)) })
-    end))
+    end)))
     table.insert(rows, UI.slider(T("set_vol_foot"), { min = 0, max = 100, step = 5, value = state.vol_portable or 100, format = "%d",
-        desc = tip_slider(T("set_vol_foot_d"), "100%", T("set_vol_foot_up"), T("set_vol_foot_down")) }, function(v)
+        desc = tip_slider(T("set_vol_foot_d"), "100%", T("set_vol_foot_up"), T("set_vol_foot_down")) }, on_row(function(v)
         send({ cmd = "volume", car = false, value = tostring(math.floor(v)) })
-    end))
-    table.insert(rows, UI.header(T("set_bass_hdr")))
-    table.insert(rows, UI.action(T("set_bass"), function()
-        if page ~= nil then page:set_tab(BASS_TAB) end
-    end, { desc = T("set_bass_d") }))
-    table.insert(rows, UI.header(T("set_diag_hdr")))
-    table.insert(rows, UI.toggle(T("set_log"), state.debug_log, function(v)
+    end)))
+    table.insert(rows, UI.toggle(T("set_log"), state.debug_log, on_row(function(v)
         state.debug_log = v
-    end, { desc = tip_toggle(T("set_log_d"), true, T("set_log_on"), T("set_log_off")) }))
-    table.insert(rows, UI.info(T("config_file"), T("config_path")))
+    end), { desc = tip_toggle(T("set_log_d"), false, T("set_log_on"), T("set_log_off")) }))
     return rows
 end
 
 local function build_bass_rows(): { any }
     local rows: { any } = {}
-    table.insert(rows, UI.info(T("author"), T("by")))
-    table.insert(rows, UI.header(T("bass_hdr_shake")))
-    table.insert(rows, UI.toggle(T("bass_shake"), state.bass_shake, function(v)
+    table.insert(rows, UI.toggle(T("bass_shake"), state.bass_shake, on_row(function(v)
         send({ cmd = "set", key = "bass_shake", value = if v then "true" else "false" })
-    end, { desc = tip_toggle(T("bass_shake_d"), true, T("bass_shake_on"), T("bass_shake_off")) }))
+    end), { desc = tip_toggle(T("bass_shake_d"), true, T("bass_shake_on"), T("bass_shake_off")) }))
     table.insert(rows, UI.slider(T("bass_thr"), { min = 0, max = 100, step = 5, value = state.bass_shake_threshold or 15, format = "%d",
-        desc = tip_slider(T("bass_thr_d"), "15%", T("bass_thr_up"), T("bass_thr_down")) }, function(v)
+        desc = tip_slider(T("bass_thr_d"), "15%", T("bass_thr_up"), T("bass_thr_down")) }, on_row(function(v)
         send({ cmd = "set", key = "bass_shake_threshold", value = tostring(math.floor(v)) })
-    end))
+    end)))
     table.insert(rows, UI.slider(T("bass_str"), { min = 0, max = 100, step = 5, value = state.bass_shake_strength or 85, format = "%d",
-        desc = tip_slider(T("bass_str_d"), "85%", T("bass_str_up"), T("bass_str_down")) }, function(v)
+        desc = tip_slider(T("bass_str_d"), "85%", T("bass_str_up"), T("bass_str_down")) }, on_row(function(v)
         send({ cmd = "set", key = "bass_shake_strength", value = tostring(math.floor(v)) })
-    end))
+    end)))
     table.insert(rows, UI.slider(T("bass_buzz"), { min = 0, max = 100, step = 5, value = state.bass_shake_buzz or 70, format = "%d",
-        desc = tip_slider(T("bass_buzz_d"), "70%", T("bass_buzz_up"), T("bass_buzz_down")) }, function(v)
+        desc = tip_slider(T("bass_buzz_d"), "70%", T("bass_buzz_up"), T("bass_buzz_down")) }, on_row(function(v)
         send({ cmd = "set", key = "bass_shake_buzz", value = tostring(math.floor(v)) })
-    end))
-    table.insert(rows, UI.toggle(T("bass_blur"), state.bass_motion_blur, function(v)
+    end)))
+    table.insert(rows, UI.toggle(T("bass_blur"), state.bass_motion_blur, on_row(function(v)
         send({ cmd = "set", key = "bass_motion_blur", value = if v then "true" else "false" })
-    end, { desc = tip_toggle(T("bass_blur_d"), true, T("bass_blur_on"), T("bass_blur_off")) }))
-    table.insert(rows, UI.header(T("bass_boost_hdr")))
+    end), { desc = tip_toggle(T("bass_blur_d"), true, T("bass_blur_on"), T("bass_blur_off")) }))
     table.insert(rows, UI.slider(T("bass_boost"), { min = 0, max = 12, step = 1, value = state.bass_boost_db or 0, format = "+%d",
-        desc = tip_slider(T("bass_boost_d"), "0 dB", T("bass_boost_up"), T("bass_boost_down")) }, function(v)
+        desc = tip_slider(T("bass_boost_d"), "0 dB", T("bass_boost_up"), T("bass_boost_down")) }, on_row(function(v)
         send({ cmd = "set", key = "bass_boost_db", value = string.format("%.1f", v) })
-    end))
-    table.insert(rows, UI.info(T("bass_boost_keys"), T("bass_boost_keys_v")))
-    table.insert(rows, UI.header(T("bass_deform_hdr")))
-    table.insert(rows, UI.toggle(T("bass_deform"), state.bass_deform, function(v)
+    end)))
+    table.insert(rows, UI.toggle(T("bass_deform"), state.bass_deform, on_row(function(v)
         state.bass_deform = v
         if not v and deform_reset ~= nil then deform_reset() end
-    end, { desc = tip_toggle(T("bass_deform_d"), true, T("bass_deform_on"), T("bass_deform_off")) }))
+    end), { desc = tip_toggle(T("bass_deform_d"), true, T("bass_deform_on"), T("bass_deform_off")) }))
     table.insert(rows, UI.slider(T("bass_deform_str"), { min = 0, max = 100, step = 5, value = state.bass_deform_strength or 80, format = "%d",
-        desc = tip_slider(T("bass_deform_str_d"), "80%", T("bass_deform_str_up"), T("bass_deform_str_down")) }, function(v)
+        desc = tip_slider(T("bass_deform_str_d"), "80%", T("bass_deform_str_up"), T("bass_deform_str_down")) }, on_row(function(v)
         state.bass_deform_strength = math.floor(v)
-    end))
-    table.insert(rows, UI.info(T("config_file"), T("config_path")))
+    end)))
     return rows
 end
 
 local function build_help_rows(): { any }
     local rows: { any } = {}
-    table.insert(rows, UI.header(T("help_hdr_about")))
     table.insert(rows, help_topic(T("help_about"), T("help_about_b")))
-    table.insert(rows, UI.header(T("help_hdr_sources")))
     table.insert(rows, help_topic(T("help_browsers"), T("help_browsers_b")))
     table.insert(rows, help_topic(T("help_local"), T("help_local_b")))
     table.insert(rows, help_topic(T("help_auto"), T("help_auto_b")))
     table.insert(rows, help_topic(T("help_custom"), T("help_custom_b")))
-    table.insert(rows, UI.header(T("help_hdr_controls")))
     table.insert(rows, help_topic(T("help_menu"), T("help_menu_b", state.hotkey, state.pad)))
     table.insert(rows, help_topic(T("help_skip"), T("help_skip_b")))
-    table.insert(rows, UI.header(T("help_hdr_volume")))
     table.insert(rows, help_topic(T("help_vol"), T("help_vol_b")))
-    table.insert(rows, help_topic(T("help_volkeys"), T("help_volkeys_b")))
-    table.insert(rows, UI.header(T("help_hdr_bass")))
     table.insert(rows, help_topic(T("help_bass"), T("help_bass_b")))
     table.insert(rows, help_topic(T("help_boost"), T("help_boost_b")))
     table.insert(rows, help_topic(T("help_deform"), T("help_deform_b")))
-    table.insert(rows, UI.header(T("help_hdr_hair")))
     table.insert(rows, help_topic(T("help_hair"), T("help_hair_b")))
-    table.insert(rows, UI.header(T("help_hdr_defaults")))
     table.insert(rows, help_topic(T("help_defaults"), T("help_defaults_b")))
     return rows
 end
@@ -1193,25 +1171,22 @@ end
 
 local function build_hair_rows(): { any }
     local rows: { any } = {}
-    table.insert(rows, UI.info(T("author"), T("by")))
-    table.insert(rows, UI.header(T("hair_hdr")))
-    table.insert(rows, UI.toggle(T("hair_wind"), state.hair_wind, function(v)
+    table.insert(rows, UI.toggle(T("hair_wind"), state.hair_wind, on_row(function(v)
         state.hair_wind = v
         hair_ctl.last_send = -10
         if not v then
             hair_ctl.was_on = false
             send({ cmd = "hair", on = false })
         end
-    end, { desc = tip_toggle(T("hair_wind_d"), true, T("hair_wind_on"), T("hair_wind_off")) }))
-    table.insert(rows, UI.toggle(T("hair_bass"), state.hair_bass, function(v)
+    end), { desc = tip_toggle(T("hair_wind_d"), false, T("hair_wind_on"), T("hair_wind_off")) }))
+    table.insert(rows, UI.toggle(T("hair_bass"), state.hair_bass, on_row(function(v)
         state.hair_bass = v
         hair_ctl.last_send = -10
-    end, { desc = tip_toggle(T("hair_bass_d"), true, T("hair_bass_on"), T("hair_bass_off")) }))
-    table.insert(rows, UI.action(T("hair_reset"), function()
+    end), { desc = tip_toggle(T("hair_bass_d"), true, T("hair_bass_on"), T("hair_bass_off")) }))
+    table.insert(rows, UI.action(T("hair_reset"), on_row(function()
         if hair_reset_all ~= nil then hair_reset_all() end
-    end, { desc = T("hair_reset_d") }))
+    end), { desc = T("hair_reset_d") }))
     table.insert(rows, UI.info(T("hair_info_radius"), T("hair_info_radius_v")))
-    table.insert(rows, UI.info(T("hair_info_tip"), T("hair_info_tip_v")))
     table.insert(rows, UI.info(T("hair_info_how"), T("hair_info_how_v")))
     return rows
 end
@@ -1226,7 +1201,7 @@ rebuild = function()
 end
 
 hair_reset_all = function()
-    state.hair_wind = true
+    state.hair_wind = false
     state.hair_bass = true
     state.hair_mode = "swirl"
     state.hair_strength = 100
@@ -1979,11 +1954,23 @@ vise.on_tick(function(dt: number)
         rebuild_pending = false
         rebuild_next = hair_ctl.clock + 0.5
     end
+    local open = UI.is_open(page)
+    menu_clock += dt
+    if page ~= nil and page.tab ~= last_page_tab then
+        last_page_tab = page.tab
+        tab_switched_at = menu_clock
+    end
+    -- The game allows 400 script sprites per frame (shared by all scripts); the kit caps itself at
+    -- 360. While our page is open it is the only thing on screen, so use the free headroom for the
+    -- description text (otherwise long descriptions are cut off mid-sentence).
+    if Draw.GAME ~= nil then
+        local cap = if open then 392 else 360
+        if Draw.GAME.max_per_frame ~= cap then Draw.GAME.max_per_frame = cap end
+    end
     UI.tick(dt)
     -- While the F8 page is open the game must not receive gameplay input. Only gameplay control
     -- hashes are disabled (never the menu families ui_kit reads), and player control is switched
     -- off once on open / on once on close instead of every frame.
-    local open = UI.is_open(page)
     if open then
         if not menu_blocked then
             local info = set_player_controls(false)
