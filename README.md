@@ -44,24 +44,35 @@ Station volume starts at 100% for both car and on foot; the two levels are saved
 
 The volume bar is a thin, fully rounded pill under the radio track-name panel. It appears together with the radio wheel and fades out over 0.5 s when the wheel closes (fade-in is also 0.5 s). Volume changes made outside the wheel (Ctrl+↑ / Ctrl+↓ or the F8 sliders) also show it briefly (1.5 s).
 
-The **F8** menu has four tabs:
+The **F8** menu has six tabs (English / Русский — switch the language in **Settings**, it is saved to the config):
 
 - **Menu** — current source, track and volume; source selection; Play / Pause / Next / Previous; launch the app.
-- **Settings** — autostart, pause on start, menu key and combo, station volume (radio volume in a car for all stations and on-foot station volume) and a shortcut to the Bass tab.
-- **Bass** — car/camera bass shake toggle, bass threshold, shake strength, fast buzz, motion blur toggle, bass boost slider and boost hotkeys.
-- **Help** — short notes on sources, volume, bass and controls.
+- **Settings** — menu language, autostart, pause on start, menu key and combo, station volume (radio volume in a car for all stations and on-foot station volume) and a shortcut to the Bass tab.
+- **Bass** — car/camera bass shake toggle, bass threshold, shake strength, fast buzz, motion blur toggle, bass boost slider and boost hotkeys; body deformation from bass toggle and its strength.
+- **Hair** — experimental hair effect near the car: on/off, bass reactivity, reset, and notes on radius, doors and crouch.
+- **Help** — short notes on sources, volume, bass, deformation, hair and controls.
+- **Sources** — the list of built-in and custom players grouped by type.
 
 ## Bass shake and boost
 
 Everything in this section works only for **VI Ultimate Radio** audio while you are in the player's car; native stations, NPC cars and world radios are never touched.
 
 - **Analyzer** — the final 48 kHz audio blocks are filtered into three bands (kick 28–90 Hz, bass line 60–170 Hz, sub-bass 22–55 Hz). A 2048-point Hann STFT every 256 samples (~187.5 frames/s) adds SuperFlux-style log-magnitude spectral flux over the low bins (~23–211 Hz), comparing each frame with the 3-bin frequency maximum from two hops back to reject vibrato and slow glides. Flux is normalised by a trailing median/mean threshold; a running ~6 s average normalises energy across quiet and loud masters, blended with an absolute dBFS level. The result is a smoothed sustained `energy` (25 ms attack / 250 ms release) and a fast `punch` envelope (20 ms attack / 70 ms release) for kicks and 808 hits. This keeps the reaction rhythmically useful across electronic music, hip-hop/808, rock and pop.
-- **Car body shake** — zero-mean local forces are applied to the player's vehicle (`ENTITY::APPLY_FORCE_TO_ENTITY`, scaled by mass): slow vertical heave plus lateral/longitudinal offsets that rock the body on its suspension (roll and pitch). Intensity follows the bass level and kick punch, scaled by `Bass threshold` / `Shake strength`. A separate **Fast buzz** layer (0–100%, default 60%) adds fast body/panel vibration at a frequency tied to the actual frame rate (`~0.44 × FPS`, clamped to 9–24 Hz) so it stays below Nyquist instead of aliasing, and also adds a light fast flutter to the camera amplitude.
+- **Car body shake** — zero-mean local forces are applied to the player's vehicle (`ENTITY::APPLY_FORCE_TO_ENTITY`, scaled by mass): slow vertical heave plus lateral/longitudinal offsets that rock the body on its suspension (roll and pitch). Intensity follows the bass level and kick punch, scaled by `Bass threshold` / `Shake strength`. A separate **Fast buzz** layer (0–100%, default 70%) adds fast body/panel vibration at a frequency tied to the actual frame rate (`~0.44 × FPS`, clamped to 9–24 Hz) so it stays below Nyquist instead of aliasing, and also adds a light fast flutter to the camera amplitude.
 - **Camera shake** — one `SHAKE_SCRIPT_GLOBAL` entry (`default_third_person_recoil_shake`) is started once and its amplitude is changed smoothly through `_SET_SCRIPT_GLOBAL_SHAKE_AMPLITUDE` (no re-shake every frame, no FOV-zoom jumps, separate from the game's own explosion/recoil camera shakes). It fades out before stopping and pauses while the F8 page is open.
 - **Motion blur** — while the bass shakes the camera, `Motion blur` keeps the gameplay camera's motion blur allowance at full strength (`SET_GAMEPLAY_CAM_MAX_MOTION_BLUR_STRENGTH_THIS_UPDATE`), so the physical camera motion smears naturally. Turn it off to leave the game's own motion blur untouched.
 - **Bass boost** — a low-shelf boost (90 Hz low-pass side signal, 0…+12 dB) on VI Ultimate Radio audio, followed by a block peak limiter that keeps the boosted block under 0 dBFS. Change it in **F8 → Bass** or tap/hold **Ctrl+Shift+↑ / Ctrl+Shift+↓** (1 dB per tap, hold repeats).
+- **Body deformation** — the mod hooks the game's deformation container of the player's car and, after its solver runs, adds a small bass-envelope-driven offset to the vertices of the cosmetic body panels (roof, bonnet, boot, doors, wings, bumpers — never mechanical parts or glass): a 9 Hz modal oscillator with amplitude up to ~6 cm at 100% strength. The engine's own dirty-mask / copy path then publishes the changed vertices to the render mesh (about 8 times per second, which keeps the frame rate intact). When the bass stops, the setting is turned off or you leave the car, the offsets are removed and the body returns to its exact original shape; real collision damage is never modified. The toggle and strength slider are in **F8 → Bass**.
 
-All bass settings live in `vi_ultimate_radio.toml` (`bass_shake`, `bass_motion_blur`, `bass_shake_threshold`, `bass_shake_strength`, `bass_shake_buzz`, `bass_boost_db`) and in **F8 → Bass**.
+All bass settings live in `vi_ultimate_radio.toml` (`bass_shake`, `bass_motion_blur`, `bass_shake_threshold`, `bass_shake_strength`, `bass_shake_buzz`, `bass_boost_db`) and in **F8 → Bass**; the body-deformation toggle and strength are adjusted in **F8 → Bass** for the current session.
+
+## Hair effect near the car
+
+An experimental effect driven by the **VI Ultimate Radio** bass envelope (never by native stations, NPCs or the world):
+
+- **Where it works** — in the car or on foot within **1.5 m** of the car's doors at full strength; it fades smoothly from 1.5 m to **5 m** and is off beyond 5 m. An **open door** gives full strength, a **closed door** ×0.2. **Crouching** right at the door (≤ 1.5 m) doubles it (×2). With **Bass reactive** on, strength also follows the bass (steady while near the car when off).
+- **What it does** — GTA VI hair is a GPU strand simulation anchored to the ped's skeleton. The mod hooks the per-frame animation apply of the player's skeleton and oscillates its world-matrix translation with the bass envelope: a slow vertical body bounce plus fast 5–9 Hz jitter. The hair simulation follows the skeleton with inertia, so the strands lag, whip, flare and lift relative to the head while the character itself stays in place; the camera, the logical position and the rest of the world are untouched.
+- **Settings** — **F8 → Hair**: enable/disable, bass reactivity, reset to defaults, plus notes on the radius and how it works. The effect is silent when the radio is paused, the F8 page is open, or you are farther than 5 m from the car.
 
 ## Sources
 
@@ -123,10 +134,11 @@ station_volume = true           # station volume controls (Ctrl+Up/Down and LT/R
 car_volume_all_stations = true  # car level regulates every station in the player's own car (not NPC/world, not the game's radio setting)
 bass_shake = true               # bass shakes the player's car body and camera (VI Ultimate Radio only)
 bass_motion_blur = true         # keep full gameplay motion blur allowed while the camera shakes
-bass_shake_threshold = 30       # 0-100: bass below this does not shake
-bass_shake_strength = 50        # 0-100: shake intensity (car body + camera)
-bass_shake_buzz = 60            # 0-100: fast frame-rate-adaptive body/panel buzz
+bass_shake_threshold = 15       # 0-100: bass below this does not shake
+bass_shake_strength = 85        # 0-100: shake intensity (car body + camera)
+bass_shake_buzz = 70            # 0-100: fast frame-rate-adaptive body/panel buzz
 bass_boost_db = 0.0             # low-shelf bass boost 0..12 dB with limiter (Ctrl+Shift+Up/Down)
+lang = "en"                     # F8 menu language: en | ru (also switchable in F8 -> Settings)
 album_art = false               # track cover instead of the station icon on the wheel
 volume_db = 0.0                 # overall station level relative to game stations, dB (-20..10)
 normalize_local_files = true    # Spotify local file loudness normalization

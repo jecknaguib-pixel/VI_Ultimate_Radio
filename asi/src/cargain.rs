@@ -79,6 +79,11 @@ pub fn car_clone_active() -> bool {
     seen != 0 && now_ms().saturating_sub(seen) < CLONE_ACTIVE_MS
 }
 
+/// The remembered player car (CVehicle*) while in it or after leaving it; 0 before the first radio frame.
+pub fn remembered_vehicle() -> usize {
+    REM_VEH.load(Ordering::Relaxed)
+}
+
 /// Link thread: follow the radio object and the player's current vehicle so the remembered car does not
 /// outlive a session reload or leak into another vehicle.
 pub fn note_vehicle(r: usize) {

@@ -107,6 +107,8 @@ pub unsafe extern "C" fn vise_plugin_shutdown(_host: *const u8) {
     // Stop every worker (link, beat, files, pad) and wait for them before VISE may unload us.
     crate::QUIT.store(true, Ordering::SeqCst);
     let _ = crate::link::vi_link_stop(std::ptr::null());
+    crate::hair::restore_now("shutdown");
+    crate::deform::restore("shutdown");
     CTX.store(0, Ordering::SeqCst);
     EMIT.store(0, Ordering::SeqCst);
     SUB.store(0, Ordering::SeqCst);
@@ -166,7 +168,7 @@ fn json_unescape(s: &str) -> String {
 }
 
 /// Tiny JSON value getter for flat command objects: `"key": "value"` / number / bool.
-fn json_get(s: &str, key: &str) -> Option<String> {
+pub(crate) fn json_get(s: &str, key: &str) -> Option<String> {
     let pat = format!("\"{}\"", key);
     let b = s.as_bytes();
     let mut from = 0;
@@ -242,6 +244,34 @@ fn handle_command(payload: &str) {
             }
         }
         "emit" => { emit_state_now(); }
+        "vis" => {
+            // Per-frame visual glass vibration (Luau sends the same envelopes as the body shake).
+            let f = |k: &str| json_get(payload, k).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(0.0);
+            let on = json_get(payload, "on").map(|v| v == "true" || v == "1").unwrap_or(false);
+            crate::glass::frame(f("a"), f("p"), f("n"), f("z"), f("r"), on);
+        }
+        "hair" => {
+            // Scripted wind override for the GPU strand-hair simulation (see hair.rs).
+            crate::hair::command(payload);
+        }
+        "deform_probe" => {
+            crate::deform::probe();
+        }
+        "deform_op" => {
+            crate::deform::op_cmd(payload);
+        }
+        "deform_parts" => {
+            crate::deform::send_parts();
+        }
+        "hair_dbg" => {
+            crate::hair::debug_log();
+        }
+        "hair_dump" => {
+            crate::smh_dbg::dump_now();
+        }
+        "deform_dbg" => {
+            crate::deform::debug_log();
+        }
         _ => {}
     }
 }
@@ -271,7 +301,7 @@ pub fn state_json(title: &str, artist: &str, status: &str) -> String {
     sources.push(']');
     let mode = crate::source::requested_mode();
     format!(
-        "{{\"author\":\"vzlslvt\",\"version\":\"0.4.0\",\"source\":\"{}\",\"label\":\"{}\",\"mode\":\"{}\",\"station\":\"{}\",\"title\":\"{}\",\"artist\":\"{}\",\"status\":\"{}\",\"hotkey\":\"{}\",\"pad\":\"{}\",\"autostart\":{},\"pause_on_start\":{},\"vol_car\":{},\"vol_portable\":{},\"in_car\":{},\"volume\":{},\"bass_shake\":{},\"bass_motion_blur\":{},\"bass_shake_threshold\":{},\"bass_shake_strength\":{},\"bass_shake_buzz\":{},\"bass_boost_db\":{},\"sources\":{}}}",
+        "{{\"author\":\"vzlslvt\",\"version\":\"0.4.0\",\"source\":\"{}\",\"label\":\"{}\",\"mode\":\"{}\",\"station\":\"{}\",\"title\":\"{}\",\"artist\":\"{}\",\"status\":\"{}\",\"hotkey\":\"{}\",\"pad\":\"{}\",\"autostart\":{},\"pause_on_start\":{},\"vol_car\":{},\"vol_portable\":{},\"in_car\":{},\"volume\":{},\"bass_shake\":{},\"bass_motion_blur\":{},\"bass_shake_threshold\":{},\"bass_shake_strength\":{},\"bass_shake_buzz\":{},\"bass_boost_db\":{},\"lang\":\"{}\",\"sources\":{}}}",
         cur.id,
         crate::source::json_escape(cur.label),
         crate::source::json_escape(&mode),
@@ -293,6 +323,7 @@ pub fn state_json(title: &str, artist: &str, status: &str) -> String {
         crate::bass::shake_strength(),
         crate::bass::shake_buzz(),
         crate::bass::boost_db().round() as i32,
+        crate::source::json_escape(&crate::source::config_value("lang").unwrap_or_else(|| "en".into())),
         sources)
 }
 

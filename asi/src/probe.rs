@@ -9,9 +9,24 @@ use windows_sys::Win32::System::Memory::{VirtualQuery, MEMORY_BASIC_INFORMATION,
 pub const FN_LOOKUP: usize = 0x4f66960;
 
 pub unsafe fn readable(a: usize, n: usize) -> bool {
+    if a <= 0x10000 { return false; }
+    let end = match a.checked_add(n) { Some(e) => e, None => return false };
+    let mut cur = a;
     let mut m: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
-    a > 0x10000 && VirtualQuery(a as *const _, &mut m, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) != 0 && m.State == MEM_COMMIT
-        && (m.Protect & (PAGE_NOACCESS | PAGE_GUARD)) == 0 && (m.BaseAddress as usize + m.RegionSize) >= a + n
+    while cur < end {
+        if VirtualQuery(cur as *const _, &mut m, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) == 0 { return false; }
+        if m.State != MEM_COMMIT || (m.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0 { return false; }
+        let rend = (m.BaseAddress as usize).saturating_add(m.RegionSize);
+        if rend <= cur { return false; }
+        cur = rend;
+    }
+    true
+}
+pub unsafe fn region(a: usize) -> String {
+    if a == 0 { return "0".into(); }
+    let mut m: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+    if VirtualQuery(a as *const _, &mut m, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) == 0 { return format!("{a:#x}:vq0"); }
+    format!("{a:#x}:base {:#x} size {:#x} state {:#x} prot {:#x} end {:#x}", m.BaseAddress as usize, m.RegionSize, m.State, m.Protect, m.BaseAddress as usize + m.RegionSize)
 }
 fn ann(image: usize, v: usize) -> String {
     if v >= image && v < image + 0x10000000 { format!("image+{:#x}", v - image) } else { format!("{v:#x}") }

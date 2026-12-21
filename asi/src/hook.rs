@@ -79,6 +79,24 @@ pub fn patch_n(site: usize, expect: &[u8], new: &[u8]) -> Result<(), Vec<u8>> {
     }
 }
 
+/// Flush the instruction cache for code written at `at` (RWX stub pages).
+pub unsafe fn flush_code(at: usize, len: usize) {
+    FlushInstructionCache(GetCurrentProcess(), at as *const _, len);
+}
+
+/// Write executable bytes at `site` (VirtualProtect RWX -> copy -> restore protection -> flush).
+pub unsafe fn write_code(site: usize, bytes: &[u8]) -> bool {
+    unsafe {
+        let mut old = 0u32;
+        if VirtualProtect(site as *const _, bytes.len(), PAGE_EXECUTE_READWRITE, &mut old) == 0 { return false; }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), site as *mut u8, bytes.len());
+        let mut tmp = 0u32;
+        VirtualProtect(site as *const _, bytes.len(), old, &mut tmp);
+        FlushInstructionCache(GetCurrentProcess(), site as *const _, bytes.len());
+        true
+    }
+}
+
 /// `jmp rel32` + nops to `len` bytes.
 pub fn jmp_rel32(site: usize, target: usize, len: usize) -> Vec<u8> {
     let rel = (target as i64 - (site as i64 + 5)) as i32;

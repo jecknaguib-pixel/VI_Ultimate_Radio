@@ -16,8 +16,10 @@ use windows_sys::Win32::System::Threading::{CreateMutexW, CreateThread, GetCurre
 
 mod game;
 mod hook;
+mod head_bass;
 mod setup;
 pub mod probe;
+pub mod smh_dbg;
 pub mod icon;
 // research tools (exports for tools/inject.py `call`), built with `--features dev` only
 #[cfg(feature = "dev")] pub mod watch;
@@ -40,6 +42,10 @@ pub mod source;
 pub mod volume;
 pub mod bass;
 pub mod cargain;
+pub mod glass;
+pub mod hair;
+pub mod deform;
+pub mod input;
 pub mod vise_bridge;
 mod hidpad;
 
@@ -68,12 +74,22 @@ static mut OUR_MODULE: HMODULE = std::ptr::null_mut();
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static mut INSTANCE: HANDLE = std::ptr::null_mut();
 
-/// Log file next to the DLL: vi_ultimate_radio.log (append).
+/// Log file next to the DLL: vi_ultimate_radio.log (append). Keep the handle open: opening and
+/// closing the file for every debug line on the game drive caused periodic stalls.
 pub fn log(msg: &str) {
-    let path = our_dir().join("vi_ultimate_radio.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let _ = writeln!(f, "{:>6} {}", t % 100000, msg);
+    use std::fs::{File, OpenOptions};
+    static LOG_FILE: std::sync::LazyLock<std::sync::Mutex<Option<File>>> =
+        std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+    let Ok(mut guard) = LOG_FILE.lock() else { return };
+    if guard.is_none() {
+        let path = our_dir().join("vi_ultimate_radio.log");
+        *guard = OpenOptions::new().create(true).append(true).open(path).ok();
+    }
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if let Some(f) = guard.as_mut() {
+        if writeln!(f, "{:>6} {}", t % 100000, msg).is_err() {
+            *guard = None;
+        }
     }
 }
 
@@ -347,6 +363,14 @@ fn start_up() -> u32 { unsafe {
     if let Err(e) = inject::install(base, clone) { log(&format!("inject: {e}")); }
     // per-car radio gain for every station (native ones too; our station keeps its gain in inject::build)
     if let Err(e) = cargain::install(base) { log(&format!("cargain: {e}")); }
+    // read-only SMH hair diagnostics (sim-apply dump + hair-ctx shader-parameter store log):
+    // disabled in normal runs — the 0x4E89380/0x2BD6520 hooks and the pass-object dumps cost FPS.
+    // Re-enable only for SMH RE sessions.
+    if false { if let Err(e) = smh_dbg::install(base) { log(&format!("smh: diagnostics not installed: {e}")); } }
+    // bass-driven body flex: hook the deformation solver (0x490AE0) and deform [container+0x140]
+    if let Err(e) = deform::install(base) { log(&format!("deform: vertex hook not installed: {e}")); }
+    // hair: bass-driven skeleton matrix shake -> the real GPU hair sim sways with inertia (0x4DA5740)
+    if let Err(e) = head_bass::install(base) { log(&format!("head bass: hook not installed: {e}")); }
     // item 5: the dance follows the Spotify song's tempo (beat.rs captures Spotify's audio, and feeds inject's ring)
     beat::start();
     // step 3: the wheel icon (embedded PNG, optionally overridden by icon_rgba.bin next to the DLL); 1/2/8 = not there yet.
@@ -402,6 +426,10 @@ pub unsafe extern "system" fn DllMain(hinst: HINSTANCE, reason: u32, reserved: *
         #[cfg(feature = "dev")] { watch::vi_watch_clear(std::ptr::null()); natlog::vi_natlog_off(std::ptr::null()); }
         songs::teardown();
         dance::teardown(IMAGE.load(Ordering::SeqCst));
+        deform::teardown();
+        hair::teardown();
+        head_bass::teardown();
+        smh_dbg::teardown();
         cargain::teardown();
         inject::teardown(); // before silence: it sets the guard back to blocking
         silence::teardown();

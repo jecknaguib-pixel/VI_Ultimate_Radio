@@ -66,9 +66,9 @@ const REL_GATE_ABS: f32 = 0.22; // absolute low-end level at which the relative 
 
 static SHAKE_ON: AtomicBool = AtomicBool::new(true);
 static MOTION_BLUR: AtomicBool = AtomicBool::new(true);
-static THRESHOLD: AtomicU8 = AtomicU8::new(30);
-static STRENGTH: AtomicU8 = AtomicU8::new(50);
-static BUZZ: AtomicU8 = AtomicU8::new(60);
+static THRESHOLD: AtomicU8 = AtomicU8::new(15);
+static STRENGTH: AtomicU8 = AtomicU8::new(85);
+static BUZZ: AtomicU8 = AtomicU8::new(70);
 static BOOST_DB: AtomicU32 = AtomicU32::new(0); // f32 bits, 0.0 dB
 static ENV_BITS: AtomicU32 = AtomicU32::new(0);
 static RMS_BITS: AtomicU32 = AtomicU32::new(0);
@@ -487,9 +487,9 @@ pub fn init() {
     ensure_dsp();
     let shake = crate::source::config_bool("bass_shake", true);
     let blur = crate::source::config_bool("bass_motion_blur", true);
-    let threshold = crate::source::config_num("bass_shake_threshold").filter(|n| n.is_finite()).unwrap_or(30.0).round().clamp(0.0, 100.0) as u8;
-    let strength = crate::source::config_num("bass_shake_strength").filter(|n| n.is_finite()).unwrap_or(50.0).round().clamp(0.0, 100.0) as u8;
-    let buzz = crate::source::config_num("bass_shake_buzz").filter(|n| n.is_finite()).unwrap_or(60.0).round().clamp(0.0, 100.0) as u8;
+    let threshold = crate::source::config_num("bass_shake_threshold").filter(|n| n.is_finite()).unwrap_or(15.0).round().clamp(0.0, 100.0) as u8;
+    let strength = crate::source::config_num("bass_shake_strength").filter(|n| n.is_finite()).unwrap_or(85.0).round().clamp(0.0, 100.0) as u8;
+    let buzz = crate::source::config_num("bass_shake_buzz").filter(|n| n.is_finite()).unwrap_or(70.0).round().clamp(0.0, 100.0) as u8;
     let boost = crate::source::config_num("bass_boost_db").filter(|n| n.is_finite()).unwrap_or(0.0).clamp(0.0, BOOST_MAX_DB as f64) as f32;
     SHAKE_ON.store(shake, Ordering::SeqCst);
     MOTION_BLUR.store(blur, Ordering::SeqCst);

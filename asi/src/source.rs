@@ -750,19 +750,30 @@ fn main_window_for_pids(pids: &[u32]) -> Option<isize> {
 
 /// Start playback in a freshly running app that has never published a media session:
 /// briefly focus its main window, press K (Yandex Music's play/pause hotkey) and give
-/// focus back to the game. Used once per fresh app run; link.rs never calls it
-/// when an existing session merely flickers between tracks.
+/// focus back to the game. link.rs calls it only while the app runs without a session
+/// and our station wants audio; existing sessions that merely flicker are not poked.
 pub fn poke_source(id: &str) -> bool {
     let pids = source_pids_for(id);
     if pids.is_empty() { return false; }
-    let Some(win) = main_window_for_pids(&pids) else { return false };
+    let Some(win) = main_window_for_pids(&pids) else {
+        crate::log(&format!("poke: {id} has no visible main window"));
+        return false;
+    };
     let game = game_window();
-    if !set_foreground(win) { restore_game_focus(); return false; }
-    std::thread::sleep(std::time::Duration::from_millis(220));
+    if !set_foreground(win) {
+        crate::log(&format!("poke: could not focus {id}'s window"));
+        restore_game_focus();
+        return false;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(180));
     let fg = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
     let mut fgpid = 0u32;
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(fg, &mut fgpid); }
-    if !pids.contains(&fgpid) { restore_game_focus(); return false; }
+    if !pids.contains(&fgpid) {
+        crate::log(&format!("poke: {id}'s window did not take focus"));
+        restore_game_focus();
+        return false;
+    }
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
     unsafe {
         let mut inputs: [INPUT; 2] = std::mem::zeroed();
@@ -774,7 +785,7 @@ pub fn poke_source(id: &str) -> bool {
         inputs[1].Anonymous.ki.dwFlags = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP;
         SendInput(2, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32);
     }
-    std::thread::sleep(std::time::Duration::from_millis(120));
+    std::thread::sleep(std::time::Duration::from_millis(100));
     if let Some(g) = game { set_foreground(g); } else { restore_game_focus(); }
     crate::log(&format!("first use: pressed K in {id} to start playback (no session yet)"));
     true
