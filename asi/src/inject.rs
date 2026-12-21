@@ -953,6 +953,11 @@ unsafe fn put_back(sess: &[ISimpleAudioVolume], v: f32, muted: bool) -> bool {
 // volume, so Spotify would stay at -80 dB until the next game start. The first time we lower it we start
 // `rundll32 <this dll>,vi_guard <game pid>`: it waits for the game process to end and, if the volume file is still
 // there (we never put it back), restores it. One guard per game process (named mutex).
+//
+// The guard must outlive the game. Some launchers (Larp More Better) put the game in a job object with
+// JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE and no breakaway: a child of ours would be killed together with the game, so
+// the guard is then created with explorer.exe as its parent (a process created through
+// PROC_THREAD_ATTRIBUTE_PARENT_PROCESS inherits the parent's job, and the desktop shell is in no such job).
 
 static WRITE_WARNED: AtomicBool = AtomicBool::new(false);
 static GUARD_SPAWNED: AtomicBool = AtomicBool::new(false);
@@ -968,9 +973,67 @@ fn spawn_guard() {
     let spawn = |flags: u32| std::process::Command::new(&rundll).raw_arg(&args).creation_flags(flags)
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
     // out of the game's job object if it has one (a kill-on-close job would end the guard with the game)
-    match spawn(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB).or_else(|_| spawn(CREATE_NO_WINDOW)) {
-        Ok(c) => log(&format!("inject: exit guard started (pid {})", c.id())),
+    let mut job_blocked = None;
+    match spawn(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB) {
+        Ok(c) => { log(&format!("inject: exit guard started (pid {})", c.id())); return; }
+        Err(e) => {
+            // breakaway refused (or failed): try the desktop shell as the parent before settling for a plain child
+            if spawn_guard_under_shell(&rundll, &args) { return; }
+            job_blocked = Some(e);
+        }
+    }
+    match spawn(CREATE_NO_WINDOW) {
+        Ok(c) => log(&format!("inject: exit guard started (pid {}){}", c.id(),
+            job_blocked.as_ref().map(|e| format!(" as our child (breakaway refused: {e})")).unwrap_or_default())),
         Err(e) => { log(&format!("inject: exit guard could not start: {e}")); GUARD_SPAWNED.store(false, Ordering::SeqCst); }
+    }
+}
+
+/// Starts `rundll32 <dll>,vi_guard <pid>` as a child of the desktop shell's explorer.exe (outside any job the game is
+/// in). True when the process was created.
+fn spawn_guard_under_shell(rundll: &std::path::Path, args: &str) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, BOOL};
+    use windows_sys::Win32::System::Threading::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+    unsafe {
+        let hwnd = GetShellWindow();
+        if hwnd.is_null() { return false; }
+        let mut shell_pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut shell_pid);
+        if shell_pid == 0 || shell_pid == std::process::id() { return false; }
+        let parent = OpenProcess(PROCESS_CREATE_PROCESS | PROCESS_DUP_HANDLE | PROCESS_QUERY_INFORMATION, 0, shell_pid);
+        if parent.is_null() { log(&format!("inject: exit guard: cannot open the desktop shell process ({})", GetLastError())); return false; }
+        let mut size = 0usize;
+        InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut size);
+        let mut storage = vec![0usize; size.div_ceil(std::mem::size_of::<usize>()).max(1)];
+        let list = storage.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
+        let mut created = false;
+        if InitializeProcThreadAttributeList(list, 1, 0, &mut size) != 0 {
+            let ok = UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS as usize,
+                &parent as *const _ as *const std::ffi::c_void, std::mem::size_of_val(&parent),
+                std::ptr::null_mut(), std::ptr::null()) != 0;
+            if ok {
+                let mut si: STARTUPINFOEXW = std::mem::zeroed();
+                si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+                si.lpAttributeList = list;
+                let mut cmd: Vec<u16> = format!("\"{}\" {}", rundll.display(), args).encode_utf16().chain(Some(0)).collect();
+                let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+                let flags: PROCESS_CREATION_FLAGS = EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW;
+                let ok: BOOL = CreateProcessW(std::ptr::null(), cmd.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 0,
+                    flags, std::ptr::null(), std::ptr::null(), &si.StartupInfo, &mut pi);
+                if ok != 0 {
+                    log(&format!("inject: exit guard started (pid {}) through the desktop shell", pi.dwProcessId));
+                    CloseHandle(pi.hThread);
+                    CloseHandle(pi.hProcess);
+                    created = true;
+                } else {
+                    log(&format!("inject: exit guard through the desktop shell failed: error {}", GetLastError()));
+                }
+            }
+            DeleteProcThreadAttributeList(list);
+        }
+        CloseHandle(parent);
+        created
     }
 }
 

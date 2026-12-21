@@ -447,10 +447,9 @@ local GROUP_TITLES = {
     ["local"] = "Local players",
     custom = "Custom players",
 }
-local SETTINGS_TAB = 2 -- tabs: 1 Menu, 2 Settings, 3 Bass, 4 Hair, 5 Help, 6 Sources
+local SETTINGS_TAB = 2 -- tabs: 1 Menu, 2 Settings, 3 Bass, 4 Help, 5 Sources
 local BASS_TAB = 3
-local HAIR_TAB = 4
-local SOURCES_TAB = 6
+local SOURCES_TAB = 5
 
 local function send(payload: { [string]: any })
     if type(vise) == "table" and type(vise.events) == "table" and type(vise.events.emit) == "function" then
@@ -485,12 +484,10 @@ local page: any = nil
 local sources_list: any = nil
 local settings_list: any = nil
 local bass_list: any = nil
-local hair_list: any = nil
 local help_list: any = nil
 local rebuild: () -> () = nil
 local rebuild_pending = false
 local rebuild_next = 0
-local hair_reset_all: () -> () = nil
 local deform_reset: () -> () = nil
 -- Forward declaration: hair helpers below read bass_shake at runtime; the table is created later.
 local bass_shake: any = nil
@@ -530,9 +527,9 @@ local LANG_LABELS = { en = "English", ru = "Русский" }
 local TR: { [string]: { [string]: string } } = {
     en = {
         title = "VI Ultimate Radio",
-        tab_menu = "Menu", tab_settings = "Settings", tab_bass = "Bass", tab_hair = "Hair", tab_help = "Help", tab_sources = "Sources",
+        tab_menu = "Menu", tab_settings = "Settings", tab_bass = "Bass", tab_help = "Help", tab_sources = "Sources",
         ui_default = "Default", ui_higher = "Higher", ui_lower = "Lower", ui_on = "On", ui_off = "Off",
-        author = "Author", by = "by vzlslvt  -  0.4.0", config_file = "Config file", config_path = "plugins/vi_ultimate_radio.toml",
+        author = "Author", by = "by vzlslvt  -  1.0.0pr", config_file = "Config file", config_path = "plugins/vi_ultimate_radio.toml",
         not_selected = "not selected", not_running = "not running", auto_tag = "[auto]", car_tag = "[car]", foot_tag = "[on foot]",
         no_source = "no source", idle = "idle",
         menu_station = "Station", menu_source = "Source", menu_volume = "Volume", menu_now = "Now playing",
@@ -640,7 +637,7 @@ local TR: { [string]: { [string]: string } } = {
         hair_info_tip = "Tip", hair_info_tip_v = "Long or wavy hair, no hat.",
         hair_info_how = "Status", hair_info_how_v = "Experimental, off by default.",
         help_hdr_about = "About",
-        help_about = "VI Ultimate Radio", help_about_b = "by vzlslvt, v0.4.0. One station for any player on this PC.",
+        help_about = "VI Ultimate Radio", help_about_b = "by vzlslvt, v1.0.0pr. One station for any player on this PC.",
         help_hdr_sources = "Sources",
         help_browsers = "Browsers", help_browsers_b = "Browser playing SoundCloud, YouTube Music or VK.",
         help_local = "Local", help_local_b = "MP3/FLAC players with Windows media keys: WMP, AIMP, VLC...",
@@ -664,9 +661,9 @@ local TR: { [string]: { [string]: string } } = {
     },
     ru = {
         title = "VI Ultimate Radio",
-        tab_menu = "Меню", tab_settings = "Настройки", tab_bass = "Бас", tab_hair = "Волосы", tab_help = "Справка", tab_sources = "Источники",
+        tab_menu = "Меню", tab_settings = "Настройки", tab_bass = "Бас", tab_help = "Справка", tab_sources = "Источники",
         ui_default = "По умолчанию", ui_higher = "Больше", ui_lower = "Меньше", ui_on = "Вкл", ui_off = "Выкл",
-        author = "Автор", by = "от vzlslvt  -  0.4.0", config_file = "Файл конфигурации", config_path = "plugins/vi_ultimate_radio.toml",
+        author = "Автор", by = "от vzlslvt  -  1.0.0pr", config_file = "Файл конфигурации", config_path = "plugins/vi_ultimate_radio.toml",
         not_selected = "не выбран", not_running = "не запущено", auto_tag = "[авто]", car_tag = "[в машине]", foot_tag = "[пешком]",
         no_source = "нет источника", idle = "ожидание",
         menu_station = "Станция", menu_source = "Источник", menu_volume = "Громкость", menu_now = "Сейчас играет",
@@ -774,7 +771,7 @@ local TR: { [string]: { [string]: string } } = {
         hair_info_tip = "Совет", hair_info_tip_v = "Длинные или волнистые волосы, без шапки.",
         hair_info_how = "Статус", hair_info_how_v = "Эксперимент, выключен по умолчанию.",
         help_hdr_about = "О моде",
-        help_about = "О моде", help_about_b = "VI Ultimate Radio от vzlslvt, 0.4.0. Одна станция для любого плеера на ПК.",
+        help_about = "О моде", help_about_b = "VI Ultimate Radio от vzlslvt, 1.0.0pr. Одна станция для любого плеера на ПК.",
         help_hdr_sources = "Источники",
         help_browsers = "Браузеры", help_browsers_b = "Браузер, где играет SoundCloud, YouTube Music или VK.",
         help_local = "Плееры", help_local_b = "Плееры MP3/FLAC с кнопками Windows: WMP, AIMP, VLC...",
@@ -844,7 +841,7 @@ end
 local function apply_language()
     if page == nil then return end
     page.title = T("title")
-    local names = { T("tab_menu"), T("tab_settings"), T("tab_bass"), T("tab_hair"), T("tab_help"), T("tab_sources") }
+    local names = { T("tab_menu"), T("tab_settings"), T("tab_bass"), T("tab_help"), T("tab_sources") }
     for i, nm in ipairs(names) do
         local tab = page.tabs[i]
         if tab ~= nil then
@@ -983,7 +980,6 @@ local function build_help_rows(): { any }
     table.insert(rows, help_topic(T("help_bass"), T("help_bass_b")))
     table.insert(rows, help_topic(T("help_boost"), T("help_boost_b")))
     table.insert(rows, help_topic(T("help_deform"), T("help_deform_b")))
-    table.insert(rows, help_topic(T("help_hair"), T("help_hair_b")))
     table.insert(rows, help_topic(T("help_defaults"), T("help_defaults_b")))
     return rows
 end
@@ -1169,49 +1165,12 @@ local function hair_send_state(strength: number, on: boolean)
     })
 end
 
-local function build_hair_rows(): { any }
-    local rows: { any } = {}
-    table.insert(rows, UI.toggle(T("hair_wind"), state.hair_wind, on_row(function(v)
-        state.hair_wind = v
-        hair_ctl.last_send = -10
-        if not v then
-            hair_ctl.was_on = false
-            send({ cmd = "hair", on = false })
-        end
-    end), { desc = tip_toggle(T("hair_wind_d"), false, T("hair_wind_on"), T("hair_wind_off")) }))
-    table.insert(rows, UI.toggle(T("hair_bass"), state.hair_bass, on_row(function(v)
-        state.hair_bass = v
-        hair_ctl.last_send = -10
-    end), { desc = tip_toggle(T("hair_bass_d"), true, T("hair_bass_on"), T("hair_bass_off")) }))
-    table.insert(rows, UI.action(T("hair_reset"), on_row(function()
-        if hair_reset_all ~= nil then hair_reset_all() end
-    end), { desc = T("hair_reset_d") }))
-    table.insert(rows, UI.info(T("hair_info_radius"), T("hair_info_radius_v")))
-    table.insert(rows, UI.info(T("hair_info_how"), T("hair_info_how_v")))
-    return rows
-end
-
 rebuild = function()
     if sources_list ~= nil then sources_list:set_rows(build_menu_rows()) end
     if settings_list ~= nil then settings_list:set_rows(build_settings_rows()) end
     if bass_list ~= nil then bass_list:set_rows(build_bass_rows()) end
-    if hair_list ~= nil then hair_list:set_rows(build_hair_rows()) end
     if help_list ~= nil then help_list:set_rows(build_help_rows()) end
     if sources_page_list ~= nil then sources_page_list:set_rows(build_sources_rows()) end
-end
-
-hair_reset_all = function()
-    state.hair_wind = false
-    state.hair_bass = true
-    state.hair_mode = "swirl"
-    state.hair_strength = 100
-    state.hair_swirl = 70
-    state.hair_updraft = 0
-    hair_ctl.last_send = -10
-    hair_ctl.was_on = false
-    hair_ctl.fluff = 0.0
-    send({ cmd = "hair", on = false })
-    rebuild()
 end
 
 local function apply_state(payload: any)
@@ -1265,7 +1224,6 @@ page = UI.page({ title = "VI Ultimate Radio", tabs = {} })
 sources_list = page:add_tab({ name = "Menu", rows = {} })
 settings_list = page:add_tab({ name = "Settings", rows = {} })
 bass_list = page:add_tab({ name = "Bass", rows = {} })
-hair_list = page:add_tab({ name = "Hair", rows = {} })
 help_list = page:add_tab({ name = "Help", rows = {} })
 sources_page_list = page:add_tab({ name = "Sources", rows = {} })
 apply_language()
