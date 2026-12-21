@@ -8,8 +8,8 @@
 //! vi_ultimate_radio.toml turn the respective skip off.
 //!
 //! Station volume (`station_volume = true`, default): Ctrl+Up / Ctrl+Down (any time in the game) and LT/RT (while
-//! the radio wheel is held open: controller d-pad left, or the keyboard wheel hold keys Q / CapsLock in a car, Left
-//! on foot) change the current context's level. A tap applies a 5% step for precise adjustment; holding for 0.5 s
+//! the radio wheel is held open: controller d-pad left, or Left arrow on a keyboard) change the current context's
+//! level. A tap applies a 5% step for precise adjustment; holding for 0.5 s
 //! starts a smooth Windows-style ramp (the remaining 95% takes 2.5 s, so 0..100 takes 2.5 s after the offset) until
 //! released. Levels are kept per context (car / on foot) by volume.rs, which also applies the gain and saves the
 //! files. The game sees the buttons too.
@@ -24,7 +24,7 @@ use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Threading::WaitForSingleObject;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CAPITAL, VK_CONTROL, VK_DOWN, VK_LEFT, VK_Q, VK_RIGHT, VK_SHIFT, VK_UP,
+    GetAsyncKeyState, VK_CONTROL, VK_DOWN, VK_LEFT, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
@@ -35,6 +35,9 @@ pub(crate) const X: u16 = 0x4000;
 /// A press waits this long for link.rs (a busy tick can take a moment); older ones are dropped, never acted on late.
 const FRESH: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(10);
+/// The radio wheel counts as open only after the hold key has been down this long: a single tap (left turn
+/// signal) or a double tap (the game's own radio on/off switch) must not flash the HUD hints.
+const WHEEL_HOLD: Duration = Duration::from_millis(200);
 /// An empty controller slot is slow to ask (XInput); empty ones are looked at this often.
 const SCAN: Duration = Duration::from_secs(2);
 
@@ -303,13 +306,17 @@ struct VolumeKeys {
     suppress_lt: bool,
     suppress_rt: bool,
     wheel_active: bool,
+    /// When the wheel hold key went down; the wheel counts as open only after WHEEL_HOLD so a quick tap
+    /// (turn signal) or the game's double-tap radio on/off does not flash the HUD.
+    wheel_since: Option<Instant>,
 }
 
 impl Default for VolumeKeys {
     fn default() -> Self {
         VolumeKeys { key_hold: Hold::new("Ctrl+Up", "Ctrl+Down"), pad_hold: Hold::new("RT", "LT"),
                      boost_hold: BoostHold::new(),
-                     lt_down: false, rt_down: false, suppress_lt: false, suppress_rt: false, wheel_active: false }
+                     lt_down: false, rt_down: false, suppress_lt: false, suppress_rt: false, wheel_active: false,
+                     wheel_since: None }
     }
 }
 
@@ -334,15 +341,22 @@ impl VolumeKeys {
     }
 
     fn poll(&mut self, cur: Sample, front: bool, baseline: bool, now: Instant) {
-        let in_car = crate::volume::in_car();
-        let radio_key = cur.buttons & DPAD_LEFT != 0
-            || if in_car { key_down(VK_Q) || key_down(VK_CAPITAL) } else { key_down(VK_LEFT) };
-        let active = front && crate::image_base() != 0 && radio_key;
+        let ctrl = key_down(VK_CONTROL);
+        let shift = key_down(VK_SHIFT);
+        // The game's radio wheel is held D-pad left; on a keyboard (larp/vodka layout, DpadLeft = Left) that is the
+        // Left arrow key, in a car and on foot alike. Ctrl/Shift chords (Ctrl+Left = previous track) are excluded.
+        let left_key = key_down(VK_LEFT) && !ctrl && !shift;
+        let radio_key = cur.buttons & DPAD_LEFT != 0 || left_key;
+        if !radio_key || !front {
+            self.wheel_since = None;
+        } else if self.wheel_since.is_none() {
+            self.wheel_since = Some(now);
+        }
+        let active = front && crate::image_base() != 0 && radio_key
+            && self.wheel_since.is_some_and(|t| now.duration_since(t) >= WHEEL_HOLD);
         WHEEL_OPEN.store(active, Ordering::Relaxed);
         // Bass boost hotkeys (Ctrl+Shift+Up / Ctrl+Shift+Down) work whenever the game is in front, independent of
         // the volume keys' toggle; the volume chord excludes Shift so the two never fire together.
-        let ctrl = key_down(VK_CONTROL);
-        let shift = key_down(VK_SHIFT);
         let b_up = front && ctrl && shift && key_down(VK_UP);
         let b_down = front && ctrl && shift && key_down(VK_DOWN);
         let boost_dir = if b_up && !b_down { 1 } else if b_down && !b_up { -1 } else { 0 };
@@ -355,6 +369,7 @@ impl VolumeKeys {
             self.suppress_lt = false;
             self.suppress_rt = false;
             self.wheel_active = false;
+            self.wheel_since = None;
             return;
         }
         // Controller triggers: tap = TAP_STEP; hold = smooth ramp after HOLD_DELAY. Only while the radio wheel is
@@ -396,7 +411,7 @@ fn run() {
     }
     if VOLUME_ENABLED.load(Ordering::Relaxed) {
         log("volume: Ctrl+Up / Ctrl+Down = station volume (tap 5%; hold 0.5 s then smooth, 0-100 in 2.5 s)");
-        log("volume: hold the radio wheel (d-pad left; Q/CapsLock in a car, Left on foot) + LT/RT = station volume (tap 5%, hold to sweep)");
+        log("volume: hold the radio wheel (d-pad left or Left arrow) + LT/RT = station volume (tap 5%, hold to sweep)");
     }
     let mut last = [Sample::default(); 4];
     let mut connected = [false; 4];

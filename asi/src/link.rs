@@ -140,6 +140,7 @@ struct Link {
     last_bass_seq: u32,             // bass snapshot sequence seen on the previous tick
     bass_fresh_at: Option<Instant>, // when the bass snapshot last advanced (stale = station not playing)
     last_bass_amount: f32,          // last shake amount emitted to the Luau camera shake
+    last_bass_active: bool,         // whether the bass event stream was active on the previous tick
     last_bass_emit: Instant,
 }
 
@@ -187,7 +188,7 @@ fn run() {
                        art: crate::art::Art::new(toml_bool(&toml, "album_art").unwrap_or(false)), diag: crate::diag::Diag::new(),
                        manual_pause: false, source_id: String::new(), session_seen: false,
                        session_missing_since: None, last_session: None, ever_played: false, play_req_at: None, play_reqs: 0,
-                       last_wheel_open: false, last_bass_seq: 0, bass_fresh_at: None, last_bass_amount: 0.0,
+                       last_wheel_open: false, last_bass_seq: 0, bass_fresh_at: None, last_bass_amount: 0.0, last_bass_active: false,
                        last_bass_emit: Instant::now() };
     crate::source::ensure_autostart();
     l.pause_on_start = toml_bool(&toml, "pause_on_start").unwrap_or(true);
@@ -474,21 +475,34 @@ impl Link {
         }
         let fresh = self.bass_fresh_at.is_some_and(|t| t.elapsed() < Duration::from_millis(120));
         let car_ours = crate::cargain::car_clone_active();
-        let amount = if crate::bass::shake_enabled() && car_ours && fresh {
+        let active = crate::bass::shake_enabled() && car_ours && fresh;
+        let amount = if active {
             crate::bass::shake_amount(bass.level, crate::bass::shake_threshold(), crate::bass::shake_strength())
         } else {
             0.0
         };
         let was_shaking = self.last_bass_amount > 0.0;
         if (amount > 0.0) != was_shaking {
-            log(&format!("bass: shake {} (level {:.2}, amount {:.2}, in_car {}, car plays ours {})",
-                if amount > 0.0 { "start" } else { "stop" }, bass.level, amount, crate::volume::in_car(), car_ours));
+            log(&format!("bass: shake {} (level {:.2}, amount {:.2}, sub {:.2} kick {:.2} punch {:.2} click {:.2} bpm {:.0} conf {:.2}, in_car {}, car plays ours {})",
+                if amount > 0.0 { "start" } else { "stop" }, bass.level, amount, bass.sub, bass.kick, bass.punch, bass.click, bass.bpm, bass.conf, crate::volume::in_car(), car_ours));
         }
-        let changed = (amount - self.last_bass_amount).abs() > 0.002;
-        let heartbeat = amount > 0.0 && self.last_bass_emit.elapsed() >= Duration::from_millis(50);
-        if changed || heartbeat {
-            crate::vise_bridge::emit_bass_event(amount, if amount > 0.0 { bass.punch } else { 0.0 });
+        // Bass event stream at ~60 Hz while the station plays from the player's car (shake, camera, deformation).
+        let heartbeat = active && self.last_bass_emit.elapsed() >= Duration::from_millis(16);
+        let changed = (amount - self.last_bass_amount).abs() > 0.002 || active != self.last_bass_active;
+        if (active || self.last_bass_active) && (heartbeat || changed) {
+            let on = active && bass.level > 0.02;
+            crate::vise_bridge::emit_bass_event(
+                amount,
+                if on { bass.punch } else { 0.0 },
+                if on { bass.sub } else { 0.0 },
+                if on { bass.kick } else { 0.0 },
+                if on { bass.lowmid } else { 0.0 },
+                if on { bass.click } else { 0.0 },
+                if on { bass.beat } else { 0.0 },
+                if on { bass.bpm } else { 0.0 },
+                if on { bass.conf } else { 0.0 });
             self.last_bass_amount = amount;
+            self.last_bass_active = active;
             self.last_bass_emit = Instant::now();
         }
         let skips = crate::pad::take(); // controller presses (pad.rs): acted on below, or dropped

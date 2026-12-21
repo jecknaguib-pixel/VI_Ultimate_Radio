@@ -45,17 +45,25 @@ album_art = false
 #   Ctrl+Up / Ctrl+Down, or hold the radio wheel + LT/RT on a gamepad
 # The two levels are also in the F8 menu (Settings) and saved next to the DLL.
 station_volume = true
+# On-screen hints:
+#   volume_bar - thin volume bar under the radio track name while the radio wheel is open (and briefly after
+#                volume changes); F8 -> Settings -> Volume bar
+#   wheel_help - small controls window shown in the radio wheel for new players; F8 -> Settings -> Wheel controls
+volume_bar = true
+wheel_help = true
 # Regulate every radio station (native game stations too) as heard in the player's own car only.
 # Does not change the in-game radio volume setting and does not affect NPC cars or world radios.
 # Our own station is already covered by the car level; false restores the old our-station-only behaviour.
 car_volume_all_stations = true
 
-# Bass shake from VI Ultimate Radio audio (our station only; does not affect the game's radio or other stations).
+# Bass effects from VI Ultimate Radio audio (our station only; does not affect the game's radio or other stations).
+# Analyzer: sub 20-60 Hz, kick 60-120 Hz, low-mid 120-250 Hz, click 1-6 kHz envelopes + short-STFT HPSS flux
+# + tempo/beat detection. Every row also lives in F8 -> Bass with a Default and Higher/Lower explanation.
 bass_shake = true
 bass_motion_blur = true        # subtle motion blur while the bass shakes the camera
-bass_shake_threshold = 15     # 0-100: bass energy below this does not shake the car
-bass_shake_strength = 85      # 0-100: shake intensity (car body + camera)
-bass_shake_buzz = 70          # 0-100: fast frame-rate-adaptive body/panel buzz (0 = off)
+bass_shake_threshold = 20     # 0-100: bass drive below this does not react (0 = even quiet rumble, 100 = off)
+bass_shake_strength = 85      # 0-100: shake strength (squared: 85 = ~72% of full amplitude)
+bass_shake_buzz = 60          # 0-100: fast body/panel buzz and camera flutter (0 = off)
 # Low-shelf bass boost for VI Ultimate Radio audio, dB (0 = off, up to +12). Hotkeys: Ctrl+Shift+Up / Ctrl+Shift+Down.
 bass_boost_db = 0.0
 # F8 menu language: en | ru (also switchable in F8 -> Settings; saved back here).

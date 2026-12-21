@@ -23,10 +23,12 @@ local state = {
     volume = 100,
     bass_shake = true,
     bass_motion_blur = true,
-    bass_shake_threshold = 15,
+    bass_shake_threshold = 20,
     bass_shake_strength = 85,
-    bass_shake_buzz = 70,
+    bass_shake_buzz = 60,
     bass_boost_db = 0,
+    volume_bar = true,
+    wheel_help = true,
     hair_wind = false,
     hair_bass = true,
     hair_mode = "swirl",
@@ -34,7 +36,7 @@ local state = {
     hair_swirl = 70,
     hair_updraft = 0,
     bass_deform = true,
-    bass_deform_strength = 80,
+    bass_deform_strength = 75,
     debug_log = false,
     lang = "en",
     sources = {},
@@ -447,9 +449,10 @@ local GROUP_TITLES = {
     ["local"] = "Local players",
     custom = "Custom players",
 }
-local SETTINGS_TAB = 2 -- tabs: 1 Menu, 2 Settings, 3 Bass, 4 Help, 5 Sources
+local SETTINGS_TAB = 2 -- tabs: 1 Menu, 2 Settings, 3 Bass, 4 Controls, 5 Help, 6 Sources
 local BASS_TAB = 3
-local SOURCES_TAB = 5
+local CONTROLS_TAB = 4
+local SOURCES_TAB = 6
 
 local function send(payload: { [string]: any })
     if type(vise) == "table" and type(vise.events) == "table" and type(vise.events.emit) == "function" then
@@ -484,6 +487,7 @@ local page: any = nil
 local sources_list: any = nil
 local settings_list: any = nil
 local bass_list: any = nil
+local controls_list: any = nil
 local help_list: any = nil
 local rebuild: () -> () = nil
 local rebuild_pending = false
@@ -527,9 +531,9 @@ local LANG_LABELS = { en = "English", ru = "Русский" }
 local TR: { [string]: { [string]: string } } = {
     en = {
         title = "VI Ultimate Radio",
-        tab_menu = "Menu", tab_settings = "Settings", tab_bass = "Bass", tab_help = "Help", tab_sources = "Sources",
+        tab_menu = "Menu", tab_settings = "Settings", tab_bass = "Bass", tab_controls = "Controls", tab_help = "Help", tab_sources = "Sources",
         ui_default = "Default", ui_higher = "Higher", ui_lower = "Lower", ui_on = "On", ui_off = "Off",
-        author = "Author", by = "by vzlslvt  -  1.0.0pr", config_file = "Config file", config_path = "plugins/vi_ultimate_radio.toml",
+        author = "Author", by = "by vzlslvt  -  1.1.0", config_file = "Config file", config_path = "plugins/vi_ultimate_radio.toml",
         not_selected = "not selected", not_running = "not running", auto_tag = "[auto]", car_tag = "[car]", foot_tag = "[on foot]",
         no_source = "no source", idle = "idle",
         menu_station = "Station", menu_source = "Source", menu_volume = "Volume", menu_now = "Now playing",
@@ -545,6 +549,8 @@ local TR: { [string]: { [string]: string } } = {
         menu_settings_hdr = "Settings",
         menu_bass = "Bass settings...",
         menu_bass_d = "Shake, buzz, blur, boost and body deformation.",
+        menu_controls = "Controls...",
+        menu_controls_d = "Show all mod controls: keyboard and gamepad.",
         menu_hair = "Hair settings...",
         menu_hair_d = "Experimental hair effect near the car.",
         menu_all = "All settings...",
@@ -578,6 +584,15 @@ local TR: { [string]: { [string]: string } } = {
         set_vol_foot_d = "Station volume outside a car.",
         set_vol_foot_up = "louder on foot.",
         set_vol_foot_down = "quieter; 0% mutes.",
+        set_hud_hdr = "On-screen hints",
+        set_volbar = "Volume bar",
+        set_volbar_d = "Thin volume bar under the track name.",
+        set_volbar_on = "bar shows while the radio wheel is open.",
+        set_volbar_off = "bar is hidden.",
+        set_wheel_help = "Wheel controls",
+        set_wheel_help_d = "Small controls window in the radio wheel.",
+        set_wheel_help_on = "controls window is shown.",
+        set_wheel_help_off = "controls window is hidden.",
         set_bass_hdr = "Bass",
         set_bass = "Bass shake & boost",
         set_bass_d = "Open the Bass tab: shake, buzz, boost and deformation.",
@@ -620,8 +635,28 @@ local TR: { [string]: { [string]: string } } = {
         bass_deform_off = "body stays rigid.",
         bass_deform_str = "Deform, %",
         bass_deform_str_d = "How deep the panels flex.",
-        bass_deform_str_up = "deeper, up to ~6 cm at 100%.",
+        bass_deform_str_up = "deeper, up to ~2 cm at 100%.",
         bass_deform_str_down = "subtler; 0% turns it off.",
+        controls_hdr_keys = "Keyboard",
+        controls_hdr_pad = "Gamepad",
+        ctl_menu = "Mod menu",
+        ctl_menu_d = "Open or close this menu. The key is set in Settings > Menu key.",
+        ctl_vol = "Station volume",
+        ctl_vol_d = "Tap: 5% step. Hold 0.5 s: smooth sweep, 0-100 in 2.5 s.",
+        ctl_tracks = "Next / previous track",
+        ctl_tracks_d = "Skip to the next or previous song of the station.",
+        ctl_boost = "Bass boost",
+        ctl_boost_d = "Low-shelf boost +0...+12 dB with a limiter. 1 dB per tap; hold 0.4 s to repeat.",
+        ctl_pad_menu = "Mod menu",
+        ctl_pad_menu_d = "Open or close this menu. The combo is set in Settings > Menu pad.",
+        ctl_wheel = "Radio wheel",
+        ctl_wheel_d = "Hold to open the game's radio wheel (Left arrow on a keyboard, D-pad Left on a gamepad).",
+        ctl_pad_vol = "Volume in the wheel",
+        ctl_pad_vol_d = "Hold the radio wheel and press LT / RT: tap 5%, hold for a smooth sweep.",
+        ctl_pad_tracks = "Next / previous track",
+        ctl_pad_tracks_d = "Hold the radio wheel and press B (next) or X (previous). Circle / Square on a DualSense.",
+        wheel_title = "VI Ultimate Radio", wheel_vol = "Volume", wheel_track = "Track", wheel_menu = "Mod menu",
+        wheel_plus = "Wheel + ",
         hair_hdr = "Hair effect (experimental)",
         hair_wind = "Hair effect",
         hair_wind_d = "Experimental hair shake near the car.",
@@ -637,7 +672,7 @@ local TR: { [string]: { [string]: string } } = {
         hair_info_tip = "Tip", hair_info_tip_v = "Long or wavy hair, no hat.",
         hair_info_how = "Status", hair_info_how_v = "Experimental, off by default.",
         help_hdr_about = "About",
-        help_about = "VI Ultimate Radio", help_about_b = "by vzlslvt, v1.0.0pr. One station for any player on this PC.",
+        help_about = "VI Ultimate Radio", help_about_b = "by vzlslvt, v1.1.0. One station for any player on this PC.",
         help_hdr_sources = "Sources",
         help_browsers = "Browsers", help_browsers_b = "Browser playing SoundCloud, YouTube Music or VK.",
         help_local = "Local", help_local_b = "MP3/FLAC players with Windows media keys: WMP, AIMP, VLC...",
@@ -657,13 +692,13 @@ local TR: { [string]: { [string]: string } } = {
         help_hair = "Hair", help_hair_b = "Experimental, off by default (hair_shake_root in TOML).",
         help_hdr_defaults = "Defaults",
         help_defaults = "Defaults",
-        help_defaults_b = "Bass: On, 15%, 85%, 70%, blur, 0 dB. Deform: On, 80%. Vol 100%. F8, LB+DPAD_UP.",
+        help_defaults_b = "Bass: On, 20%, 85%, 60%, blur, 0 dB. Deform: On, 75%. Vol 100%. F8, LB+DPAD_UP.",
     },
     ru = {
         title = "VI Ultimate Radio",
-        tab_menu = "Меню", tab_settings = "Настройки", tab_bass = "Бас", tab_help = "Справка", tab_sources = "Источники",
+        tab_menu = "Меню", tab_settings = "Настройки", tab_bass = "Бас", tab_controls = "Управление", tab_help = "Справка", tab_sources = "Источники",
         ui_default = "По умолчанию", ui_higher = "Больше", ui_lower = "Меньше", ui_on = "Вкл", ui_off = "Выкл",
-        author = "Автор", by = "от vzlslvt  -  1.0.0pr", config_file = "Файл конфигурации", config_path = "plugins/vi_ultimate_radio.toml",
+        author = "Автор", by = "от vzlslvt  -  1.1.0", config_file = "Файл конфигурации", config_path = "plugins/vi_ultimate_radio.toml",
         not_selected = "не выбран", not_running = "не запущено", auto_tag = "[авто]", car_tag = "[в машине]", foot_tag = "[пешком]",
         no_source = "нет источника", idle = "ожидание",
         menu_station = "Станция", menu_source = "Источник", menu_volume = "Громкость", menu_now = "Сейчас играет",
@@ -679,6 +714,8 @@ local TR: { [string]: { [string]: string } } = {
         menu_settings_hdr = "Настройки",
         menu_bass = "Настройки баса...",
         menu_bass_d = "Тряска, дребезг, размытие, буст и деформация.",
+        menu_controls = "Управление...",
+        menu_controls_d = "Показать всё управление модом: клавиатура и геймпад.",
         menu_hair = "Настройки волос...",
         menu_hair_d = "Экспериментальный эффект волос у машины.",
         menu_all = "Все настройки...",
@@ -712,6 +749,15 @@ local TR: { [string]: { [string]: string } } = {
         set_vol_foot_d = "Громкость станции пешком.",
         set_vol_foot_up = "громче пешком.",
         set_vol_foot_down = "тише; 0% — без звука.",
+        set_hud_hdr = "Подсказки на экране",
+        set_volbar = "Полоса громкости",
+        set_volbar_d = "Тонкая полоса громкости под названием трека.",
+        set_volbar_on = "полоска видна при открытом меню радио.",
+        set_volbar_off = "полоска скрыта.",
+        set_wheel_help = "Окно управления",
+        set_wheel_help_d = "Маленькое окно с управлением в меню радио.",
+        set_wheel_help_on = "окно с управлением показывается.",
+        set_wheel_help_off = "окно с управлением скрыто.",
         set_bass_hdr = "Бас",
         set_bass = "Тряска и усиление баса",
         set_bass_d = "Открыть вкладку «Бас»: тряска, дребезг, буст и деформация.",
@@ -754,8 +800,28 @@ local TR: { [string]: { [string]: string } } = {
         bass_deform_off = "кузов остаётся жёстким.",
         bass_deform_str = "Деформация, %",
         bass_deform_str_d = "Глубина прогиба панелей.",
-        bass_deform_str_up = "глубже, до ~6 см на 100%.",
+        bass_deform_str_up = "глубже, до ~2 см на 100%.",
         bass_deform_str_down = "слабее; 0% — выкл.",
+        controls_hdr_keys = "Клавиатура",
+        controls_hdr_pad = "Геймпад",
+        ctl_menu = "Меню мода",
+        ctl_menu_d = "Открыть или закрыть это меню. Клавиша меняется в «Настройки > Клавиша меню».",
+        ctl_vol = "Громкость станции",
+        ctl_vol_d = "Нажатие: шаг 5%. Удержание 0.5 с: плавное изменение 0-100 за 2.5 с.",
+        ctl_tracks = "Следующий / предыдущий трек",
+        ctl_tracks_d = "Переключить трек станции вперёд или назад.",
+        ctl_boost = "Бас-буст",
+        ctl_boost_d = "Низкочастотная полка +0...+12 дБ с лимитером. 1 дБ за нажатие; удержание повторяет через 0.4 с.",
+        ctl_pad_menu = "Меню мода",
+        ctl_pad_menu_d = "Открыть или закрыть это меню. Комбинация меняется в «Настройки > Геймпад».",
+        ctl_wheel = "Меню радио",
+        ctl_wheel_d = "Удерживать, чтобы открыть меню радио игры (стрелка влево на клавиатуре, D-pad влево на геймпаде).",
+        ctl_pad_vol = "Громкость в меню радио",
+        ctl_pad_vol_d = "Удерживать меню радио и нажимать LT / RT: нажатие — 5%, удержание — плавное изменение.",
+        ctl_pad_tracks = "Следующий / предыдущий трек",
+        ctl_pad_tracks_d = "Удерживать меню радио и нажать B (следующий) или X (предыдущий). Circle / Square на DualSense.",
+        wheel_title = "VI Ultimate Radio", wheel_vol = "Громкость", wheel_track = "Трек", wheel_menu = "Меню мода",
+        wheel_plus = "Колесо + ",
         hair_hdr = "Эффект волос (экспериментально)",
         hair_wind = "Эффект волос",
         hair_wind_d = "Экспериментальная тряска волос у машины.",
@@ -771,7 +837,7 @@ local TR: { [string]: { [string]: string } } = {
         hair_info_tip = "Совет", hair_info_tip_v = "Длинные или волнистые волосы, без шапки.",
         hair_info_how = "Статус", hair_info_how_v = "Эксперимент, выключен по умолчанию.",
         help_hdr_about = "О моде",
-        help_about = "О моде", help_about_b = "VI Ultimate Radio от vzlslvt, 1.0.0pr. Одна станция для любого плеера на ПК.",
+        help_about = "О моде", help_about_b = "VI Ultimate Radio от vzlslvt, 1.1.0. Одна станция для любого плеера на ПК.",
         help_hdr_sources = "Источники",
         help_browsers = "Браузеры", help_browsers_b = "Браузер, где играет SoundCloud, YouTube Music или VK.",
         help_local = "Плееры", help_local_b = "Плееры MP3/FLAC с кнопками Windows: WMP, AIMP, VLC...",
@@ -791,7 +857,7 @@ local TR: { [string]: { [string]: string } } = {
         help_hair = "Волосы", help_hair_b = "Эксперимент, выключен по умолчанию (hair_shake_root в TOML).",
         help_hdr_defaults = "По умолчанию",
         help_defaults = "По умолчанию",
-        help_defaults_b = "Бас: Вкл, 15%, 85%, 70%, размытие, 0 дБ. Деформация: Вкл, 80%. Громкость 100%. F8, LB+DPAD_UP.",
+        help_defaults_b = "Бас: Вкл, 20%, 85%, 60%, размытие, 0 дБ. Деформация: Вкл, 75%. Громкость 100%. F8, LB+DPAD_UP.",
     },
 }
 
@@ -841,7 +907,7 @@ end
 local function apply_language()
     if page == nil then return end
     page.title = T("title")
-    local names = { T("tab_menu"), T("tab_settings"), T("tab_bass"), T("tab_help"), T("tab_sources") }
+    local names = { T("tab_menu"), T("tab_settings"), T("tab_bass"), T("tab_controls"), T("tab_help"), T("tab_sources") }
     for i, nm in ipairs(names) do
         local tab = page.tabs[i]
         if tab ~= nil then
@@ -876,6 +942,9 @@ local function build_menu_rows(): { any }
     table.insert(rows, UI.action(T("menu_bass"), function()
         if page ~= nil then page:set_tab(BASS_TAB) end
     end, { desc = T("menu_bass_d") }))
+    table.insert(rows, UI.action(T("menu_controls"), function()
+        if page ~= nil then page:set_tab(CONTROLS_TAB) end
+    end, { desc = T("menu_controls_d") }))
     table.insert(rows, UI.action(T("menu_all"), function()
         if page ~= nil then page:set_tab(SETTINGS_TAB) end
     end, { desc = T("menu_all_d") }))
@@ -926,6 +995,15 @@ local function build_settings_rows(): { any }
         desc = tip_slider(T("set_vol_foot_d"), "100%", T("set_vol_foot_up"), T("set_vol_foot_down")) }, on_row(function(v)
         send({ cmd = "volume", car = false, value = tostring(math.floor(v)) })
     end)))
+    table.insert(rows, UI.header(T("set_hud_hdr")))
+    table.insert(rows, UI.toggle(T("set_volbar"), state.volume_bar ~= false, on_row(function(v)
+        state.volume_bar = v
+        send({ cmd = "set", key = "volume_bar", value = if v then "true" else "false" })
+    end), { desc = tip_toggle(T("set_volbar_d"), true, T("set_volbar_on"), T("set_volbar_off")) }))
+    table.insert(rows, UI.toggle(T("set_wheel_help"), state.wheel_help ~= false, on_row(function(v)
+        state.wheel_help = v
+        send({ cmd = "set", key = "wheel_help", value = if v then "true" else "false" })
+    end), { desc = tip_toggle(T("set_wheel_help_d"), true, T("set_wheel_help_on"), T("set_wheel_help_off")) }))
     table.insert(rows, UI.toggle(T("set_log"), state.debug_log, on_row(function(v)
         state.debug_log = v
     end), { desc = tip_toggle(T("set_log_d"), false, T("set_log_on"), T("set_log_off")) }))
@@ -937,16 +1015,16 @@ local function build_bass_rows(): { any }
     table.insert(rows, UI.toggle(T("bass_shake"), state.bass_shake, on_row(function(v)
         send({ cmd = "set", key = "bass_shake", value = if v then "true" else "false" })
     end), { desc = tip_toggle(T("bass_shake_d"), true, T("bass_shake_on"), T("bass_shake_off")) }))
-    table.insert(rows, UI.slider(T("bass_thr"), { min = 0, max = 100, step = 5, value = state.bass_shake_threshold or 15, format = "%d",
-        desc = tip_slider(T("bass_thr_d"), "15%", T("bass_thr_up"), T("bass_thr_down")) }, on_row(function(v)
+    table.insert(rows, UI.slider(T("bass_thr"), { min = 0, max = 100, step = 5, value = state.bass_shake_threshold or 20, format = "%d",
+        desc = tip_slider(T("bass_thr_d"), "20%", T("bass_thr_up"), T("bass_thr_down")) }, on_row(function(v)
         send({ cmd = "set", key = "bass_shake_threshold", value = tostring(math.floor(v)) })
     end)))
     table.insert(rows, UI.slider(T("bass_str"), { min = 0, max = 100, step = 5, value = state.bass_shake_strength or 85, format = "%d",
         desc = tip_slider(T("bass_str_d"), "85%", T("bass_str_up"), T("bass_str_down")) }, on_row(function(v)
         send({ cmd = "set", key = "bass_shake_strength", value = tostring(math.floor(v)) })
     end)))
-    table.insert(rows, UI.slider(T("bass_buzz"), { min = 0, max = 100, step = 5, value = state.bass_shake_buzz or 70, format = "%d",
-        desc = tip_slider(T("bass_buzz_d"), "70%", T("bass_buzz_up"), T("bass_buzz_down")) }, on_row(function(v)
+    table.insert(rows, UI.slider(T("bass_buzz"), { min = 0, max = 100, step = 5, value = state.bass_shake_buzz or 60, format = "%d",
+        desc = tip_slider(T("bass_buzz_d"), "60%", T("bass_buzz_up"), T("bass_buzz_down")) }, on_row(function(v)
         send({ cmd = "set", key = "bass_shake_buzz", value = tostring(math.floor(v)) })
     end)))
     table.insert(rows, UI.toggle(T("bass_blur"), state.bass_motion_blur, on_row(function(v)
@@ -960,10 +1038,27 @@ local function build_bass_rows(): { any }
         state.bass_deform = v
         if not v and deform_reset ~= nil then deform_reset() end
     end), { desc = tip_toggle(T("bass_deform_d"), true, T("bass_deform_on"), T("bass_deform_off")) }))
-    table.insert(rows, UI.slider(T("bass_deform_str"), { min = 0, max = 100, step = 5, value = state.bass_deform_strength or 80, format = "%d",
-        desc = tip_slider(T("bass_deform_str_d"), "80%", T("bass_deform_str_up"), T("bass_deform_str_down")) }, on_row(function(v)
+    table.insert(rows, UI.slider(T("bass_deform_str"), { min = 0, max = 100, step = 5, value = state.bass_deform_strength or 75, format = "%d",
+        desc = tip_slider(T("bass_deform_str_d"), "75%", T("bass_deform_str_up"), T("bass_deform_str_down")) }, on_row(function(v)
         state.bass_deform_strength = math.floor(v)
     end)))
+    return rows
+end
+
+local function build_controls_rows(): { any }
+    local rows: { any } = {}
+    local hotkey = state.hotkey or "F8"
+    local pad = state.pad or "LB+DPAD_UP"
+    table.insert(rows, UI.header(T("controls_hdr_keys")))
+    table.insert(rows, UI.action(T("ctl_menu"), nil, { badge = hotkey, desc = T("ctl_menu_d") }))
+    table.insert(rows, UI.action(T("ctl_vol"), nil, { badge = "Ctrl+Up / Ctrl+Down", desc = T("ctl_vol_d") }))
+    table.insert(rows, UI.action(T("ctl_tracks"), nil, { badge = "Ctrl+Right / Ctrl+Left", desc = T("ctl_tracks_d") }))
+    table.insert(rows, UI.action(T("ctl_boost"), nil, { badge = "Ctrl+Shift+Up / Ctrl+Shift+Down", desc = T("ctl_boost_d") }))
+    table.insert(rows, UI.header(T("controls_hdr_pad")))
+    table.insert(rows, UI.action(T("ctl_pad_menu"), nil, { badge = pad, desc = T("ctl_pad_menu_d") }))
+    table.insert(rows, UI.action(T("ctl_wheel"), nil, { badge = "D-pad Left", desc = T("ctl_wheel_d") }))
+    table.insert(rows, UI.action(T("ctl_pad_vol"), nil, { badge = "LT / RT", desc = T("ctl_pad_vol_d") }))
+    table.insert(rows, UI.action(T("ctl_pad_tracks"), nil, { badge = "B / X", desc = T("ctl_pad_tracks_d") }))
     return rows
 end
 
@@ -1169,6 +1264,7 @@ rebuild = function()
     if sources_list ~= nil then sources_list:set_rows(build_menu_rows()) end
     if settings_list ~= nil then settings_list:set_rows(build_settings_rows()) end
     if bass_list ~= nil then bass_list:set_rows(build_bass_rows()) end
+    if controls_list ~= nil then controls_list:set_rows(build_controls_rows()) end
     if help_list ~= nil then help_list:set_rows(build_help_rows()) end
     if sources_page_list ~= nil then sources_page_list:set_rows(build_sources_rows()) end
 end
@@ -1180,6 +1276,7 @@ local function apply_state(payload: any)
     local old_source, old_label, old_mode = state.source, state.label, state.mode
     local old_station, old_title, old_artist, old_status = state.station, state.title, state.artist, state.status
     local old_in_car = state.in_car
+    local old_hotkey, old_pad = state.hotkey, state.pad
     if type(payload.source) == "string" then state.source = payload.source end
     if type(payload.label) == "string" then state.label = payload.label end
     if type(payload.mode) == "string" then state.mode = payload.mode end
@@ -1204,6 +1301,8 @@ local function apply_state(payload: any)
     if vn ~= nil then state.volume = math.floor(vn) end
     if type(payload.bass_shake) == "boolean" then state.bass_shake = payload.bass_shake end
     if type(payload.bass_motion_blur) == "boolean" then state.bass_motion_blur = payload.bass_motion_blur end
+    if type(payload.volume_bar) == "boolean" then state.volume_bar = payload.volume_bar end
+    if type(payload.wheel_help) == "boolean" then state.wheel_help = payload.wheel_help end
     local bt = tonumber(payload.bass_shake_threshold)
     if bt ~= nil then state.bass_shake_threshold = math.floor(bt) end
     local bs = tonumber(payload.bass_shake_strength)
@@ -1217,6 +1316,7 @@ local function apply_state(payload: any)
     local shown_changed = state.source ~= old_source or state.label ~= old_label or state.mode ~= old_mode
         or state.station ~= old_station or state.title ~= old_title or state.artist ~= old_artist
         or state.status ~= old_status or state.in_car ~= old_in_car
+        or state.hotkey ~= old_hotkey or state.pad ~= old_pad
     if shown_changed then rebuild_pending = true end
 end
 
@@ -1224,6 +1324,7 @@ page = UI.page({ title = "VI Ultimate Radio", tabs = {} })
 sources_list = page:add_tab({ name = "Menu", rows = {} })
 settings_list = page:add_tab({ name = "Settings", rows = {} })
 bass_list = page:add_tab({ name = "Bass", rows = {} })
+controls_list = page:add_tab({ name = "Controls", rows = {} })
 help_list = page:add_tab({ name = "Help", rows = {} })
 sources_page_list = page:add_tab({ name = "Sources", rows = {} })
 apply_language()
@@ -1232,9 +1333,15 @@ rebuild_pending = false
 
 -- The volume bar is shown while the radio wheel is open and fades in/out over 0.5 s. Volume changes outside the
 -- wheel (Ctrl+Up/Down, F8 sliders) also show it briefly (1.5 s) as before; changes made while the wheel is open
--- rely on the wheel state so the bar hides as soon as the wheel closes.
+-- rely on the wheel state so the bar hides as soon as the wheel closes. On close the bar fades out over exactly
+-- BAR_FADE (0.5 s) from its current opacity; the small wheel controls window fades out over 0.25 s.
 local BAR_FADE = 0.5
-local volume_bar = { value = 100, alpha = 0, show_until = -1, time = 0, wheel_open = false, suppress_until = -1 }
+local WHEEL_HELP_FADE = 0.25
+local volume_bar = {
+    value = 100, alpha = 0, show_until = -1, time = 0, wheel_open = false, suppress_until = -1,
+    fading_out = false, fade_from = 0, fade_t = 0,
+}
+local wheel_help = { alpha = 0 }
 
 local function apply_volume_event(payload: any)
     if type(payload) ~= "table" then return end
@@ -1244,6 +1351,7 @@ local function apply_volume_event(payload: any)
     volume_bar.value = v
     if not volume_bar.wheel_open and volume_bar.time >= volume_bar.suppress_until then
         volume_bar.show_until = volume_bar.time + 1.5
+        volume_bar.fading_out = false
     end
     state.volume = math.floor(v)
     local vc = tonumber(payload.vol_car)
@@ -1255,9 +1363,16 @@ end
 local function apply_wheel_event(payload: any)
     if type(payload) ~= "table" then return end
     local open = payload.open == true
+    if volume_bar.wheel_open and not open then
+        volume_bar.fading_out = true
+        volume_bar.fade_from = volume_bar.alpha
+        volume_bar.fade_t = 0
+        volume_bar.suppress_until = volume_bar.time + BAR_FADE
+    elseif open then
+        volume_bar.fading_out = false
+    end
     volume_bar.wheel_open = open
     volume_bar.show_until = -1
-    if not open then volume_bar.suppress_until = volume_bar.time + 0.35 end
     local v = tonumber(payload.volume)
     if v ~= nil then
         volume_bar.value = math.clamp(v, 0, 100)
@@ -1270,17 +1385,6 @@ local function apply_wheel_event(payload: any)
     if type(payload.in_car) == "boolean" then state.in_car = payload.in_car end
 end
 
--- Bass shake (VI Ultimate Radio only, while the station is heard from the player's car):
---  * native (bass.rs) sends `amount` 0..1 (threshold/strength applied) and `punch` 0..1 (kick/808 hit envelope) ~20 Hz;
---  * the car body is the main carrier, and only in a pure vertical direction (a real subwoofer buzzes panels and
---    shakes the shell up/down very fast; it does not rock the car on its suspension like a lowrider):
---      - frame-rate-adaptive noise shiver (~fps/3, 8..14 Hz + a faster layer, always below Nyquist), vertical only;
---      - non-linear vertical rattle impulses (1-2 frames, Poisson up to ~11/s at full bass);
---      - short one-shot vertical punch dip on kick hits;
---    all forces are applied at the centre of mass (offset 0), so there is no pitch/roll torque at all;
---  * camera is only a secondary layer (small amplitude + fast flutter);
---  * after leaving the car the effect follows the remembered car while the player stays near it (the station
---    keeps playing from that car's radio, the same way the audio does).
 local TAU = 6.283185307179586
 local SHAKE_HASH = -2113511969      -- JOAAT32 0x82065DDF: default_third_person_recoil_shake (confirmed in VI data)
 local CAM_BASE = 0.10               -- camera amplitude weight at the smoothed bass level (secondary layer)
@@ -1305,6 +1409,8 @@ local RATTLE_RATE = 12.0            -- rattles per second at b=1 / buzz=1
 bass_shake = {
     target = 0, cur = 0,
     punch_target = 0, punch = 0,
+    sub_target = 0, sub = 0, kick_target = 0, kick = 0, lowmid_target = 0, lowmid = 0,
+    click_target = 0, click = 0, beat_target = 0, beat = 0, bpm = 0, conf = 0,
     cam_amp = 0, body_amp = 0, susp_amp = 0,
     clock = 0, last_event = -10,
     cam_started = false, cam_retry_at = 0,
@@ -1335,6 +1441,13 @@ local function apply_bass_event(payload: any)
     if a == nil then return end
     bass_shake.target = math.clamp(a, 0, 1)
     bass_shake.punch_target = math.clamp(tonumber(payload.punch) or 0, 0, 1)
+    bass_shake.sub_target = math.clamp(tonumber(payload.sub) or 0, 0, 1)
+    bass_shake.kick_target = math.clamp(tonumber(payload.kick) or 0, 0, 1)
+    bass_shake.lowmid_target = math.clamp(tonumber(payload.lowmid) or 0, 0, 1)
+    bass_shake.click_target = math.clamp(tonumber(payload.click) or 0, 0, 1)
+    bass_shake.beat_target = math.clamp(tonumber(payload.beat) or 0, 0, 1)
+    bass_shake.bpm = tonumber(payload.bpm) or 0
+    bass_shake.conf = math.clamp(tonumber(payload.conf) or 0, 0, 1)
     bass_shake.last_event = bass_shake.clock
 end
 
@@ -1365,6 +1478,74 @@ local function close_doors(veh: any, in_car_now: boolean)
     end
 end
 
+local function wheel_menu_keys(): string
+    local parts: { string } = {}
+    local k = state.hotkey or "F8"
+    if k ~= "" and k ~= "OFF" then table.insert(parts, k) end
+    local p = state.pad or "LB+DPAD_UP"
+    if p ~= "" and p ~= "OFF" then table.insert(parts, p) end
+    if #parts == 0 then return "OFF" end
+    return table.concat(parts, " / ")
+end
+
+-- Small controls window shown in the radio wheel for new players (F8 -> Settings -> Wheel controls).
+-- Two columns: keyboard and gamepad, so it works for either input.
+local function draw_wheel_controls(a: number)
+    local plus = T("wheel_plus")
+    local rows = {
+        { T("wheel_vol"), "Ctrl+Up / Ctrl+Down", plus .. "LT / RT" },
+        { T("wheel_track"), "Ctrl+Right / Ctrl+Left", plus .. "B / X" },
+        { T("wheel_menu"), state.hotkey or "F8", state.pad or "LB+DPAD_UP" },
+    }
+    local pad, row_h, gap = 16, 24, 20
+    local title_size = Draw.cap_size(12, "condensed")
+    local head_size = Draw.cap_size(9.5, "condensed")
+    local label_size = Draw.cap_size(12, "plain")
+    local key_size = Draw.cap_size(11.5, "condensed")
+    local label_w, kb_w, gp_w = 0, 0, 0
+    for _, r in ipairs(rows) do
+        label_w = math.max(label_w, Draw.measure(r[1], label_size, "plain"))
+        kb_w = math.max(kb_w, Draw.measure(r[2], key_size, "condensed", 0.4))
+        gp_w = math.max(gp_w, Draw.measure(r[3], key_size, "condensed", 0.4))
+    end
+    local w = math.max(360, pad * 2 + label_w + gap + kb_w + gap + gp_w)
+    local h = pad + 20 + 1 + 8 + 14 + 6 + (#rows * row_h - 4) + pad
+    local x, y = UI.anchor("right", w, h, 36)
+    local kb_x = x + pad + label_w + gap
+    local gp_x = x + w - pad
+    Draw.set_alpha(a)
+    Draw.round_rect(x, y, w, h, 12, { 255, 255, 255, 0.14 })
+    Draw.round_rect(x + 1, y + 1, w - 2, h - 2, 11, { 14, 12, 18, 0.82 })
+    Draw.rect(x + pad, y + pad + 2, 3, 14, { 236, 72, 153, 1 })
+    Draw.text(string.upper(T("wheel_title")), x + pad + 10, y + pad, {
+        size = title_size, face = "condensed", color = { 255, 255, 255, 0.96 }, capline = true, tracking = 1.2,
+    })
+    Draw.rect(x + pad, y + pad + 20, w - pad * 2, 1, { 255, 255, 255, 0.12 })
+    local hy = y + pad + 28
+    Draw.text(string.upper(T("controls_hdr_keys")), kb_x, hy, {
+        size = head_size, face = "condensed", color = { 255, 255, 255, 0.48 }, capline = true, tracking = 0.9,
+    })
+    Draw.text(string.upper(T("controls_hdr_pad")), gp_x, hy, {
+        size = head_size, face = "condensed", color = { 255, 255, 255, 0.48 }, align = "right", capline = true,
+        tracking = 0.9,
+    })
+    local ry = hy + 17
+    for _, r in ipairs(rows) do
+        Draw.text(r[1], x + pad, ry, {
+            size = label_size, face = "plain", color = { 255, 255, 255, 0.84 }, capline = true,
+        })
+        Draw.text(r[2], kb_x, ry, {
+            size = key_size, face = "condensed", color = { 255, 255, 255, 0.97 }, capline = true, tracking = 0.4,
+        })
+        Draw.text(r[3], gp_x, ry, {
+            size = key_size, face = "condensed", color = { 255, 255, 255, 0.97 }, align = "right", capline = true,
+            tracking = 0.4,
+        })
+        ry += row_h
+    end
+    Draw.set_alpha(1)
+end
+
 if type(vise) == "table" and type(vise.events) == "table" and type(vise.events.on) == "function" then
     vise.events.on("viradio:state", apply_state)
     vise.events.on("viradio:volume", apply_volume_event)
@@ -1388,26 +1569,50 @@ if type(vise) == "table" and type(vise.on_unload) == "function" then
 end
 send({ cmd = "emit" })
 
--- Thin fully rounded volume bar under the radio track-name panel (no background plate).
+-- Thin fully rounded volume bar under the radio track-name panel (no background plate) and the small wheel
+-- controls window.
 UI.hud(function(dt: number)
     volume_bar.time += dt
-    local target = if volume_bar.wheel_open or volume_bar.time <= volume_bar.show_until then 1 else 0
-    local step = dt / BAR_FADE
-    if volume_bar.alpha < target then
-        volume_bar.alpha = math.min(target, volume_bar.alpha + step)
-    elseif volume_bar.alpha > target then
-        volume_bar.alpha = math.max(target, volume_bar.alpha - step)
+    local bar_on = state.volume_bar ~= false
+    if not bar_on then
+        volume_bar.alpha = 0
+        volume_bar.fading_out = false
+    elseif volume_bar.wheel_open then
+        volume_bar.fading_out = false
+        volume_bar.alpha = math.min(1, volume_bar.alpha + dt / BAR_FADE)
+    elseif volume_bar.fading_out then
+        volume_bar.fade_t += dt
+        local k = math.clamp(volume_bar.fade_t / BAR_FADE, 0, 1)
+        volume_bar.alpha = volume_bar.fade_from * (1 - k)
+        if k >= 1 then
+            volume_bar.fading_out = false
+            volume_bar.alpha = 0
+        end
+    elseif volume_bar.time <= volume_bar.show_until then
+        volume_bar.alpha = math.min(1, volume_bar.alpha + dt / BAR_FADE)
+    else
+        volume_bar.alpha = math.max(0, volume_bar.alpha - dt / BAR_FADE)
     end
-    if volume_bar.alpha <= 0.001 then return end
-    local w, h = 300, 6
-    local x, y = UI.anchor("top", w, h, 320)
-    Draw.set_alpha(volume_bar.alpha)
-    Draw.round_rect(x, y, w, h, h / 2, { 255, 255, 255, 0.22 })
-    local fw = w * math.clamp(volume_bar.value / 100, 0, 1)
-    if fw > 0 then
-        Draw.round_rect(x, y, fw, h, math.min(h / 2, fw / 2), { 245, 245, 245, 0.95 })
+    if bar_on and volume_bar.alpha > 0.001 then
+        local w, h = 300, 6
+        local x, y = UI.anchor("top", w, h, 320)
+        Draw.set_alpha(volume_bar.alpha)
+        Draw.round_rect(x, y, w, h, h / 2, { 255, 255, 255, 0.22 })
+        local fw = w * math.clamp(volume_bar.value / 100, 0, 1)
+        if fw > 0 then
+            Draw.round_rect(x, y, fw, h, math.min(h / 2, fw / 2), { 245, 245, 245, 0.95 })
+        end
+        Draw.set_alpha(1)
     end
-    Draw.set_alpha(1)
+    local help_on = state.wheel_help ~= false and volume_bar.wheel_open and not UI.is_open(page)
+    if help_on then
+        wheel_help.alpha = math.min(1, wheel_help.alpha + dt / WHEEL_HELP_FADE)
+    else
+        wheel_help.alpha = math.max(0, wheel_help.alpha - dt / WHEEL_HELP_FADE)
+    end
+    if wheel_help.alpha > 0.001 then
+        draw_wheel_controls(wheel_help.alpha)
+    end
 end)
 
 local function pad_down(combo: string): boolean
@@ -1612,8 +1817,18 @@ local function update_bass_shake(dt: number)
     if UI.is_open(page) then
         bass_shake.target = 0
         bass_shake.punch_target = 0
+        bass_shake.sub_target = 0
+        bass_shake.kick_target = 0
+        bass_shake.lowmid_target = 0
+        bass_shake.click_target = 0
+        bass_shake.beat_target = 0
         bass_shake.cur = 0
         bass_shake.punch = 0
+        bass_shake.sub = 0
+        bass_shake.kick = 0
+        bass_shake.lowmid = 0
+        bass_shake.click = 0
+        bass_shake.beat = 0
         bass_shake.susp_amp = 0
         bass_shake.body_amp = 0
         bass_shake.cam_amp = 0
@@ -1624,12 +1839,23 @@ local function update_bass_shake(dt: number)
         bass_shake.punch_target = 0
     end
     -- Smooth, beat-preserving envelopes: no instant steps from the 20 Hz event stream.
-    local cur_rate = if bass_shake.target > bass_shake.cur then 5.5 else 2.8
+    local cur_rate = if bass_shake.target > bass_shake.cur then 12.0 else 8.0
     bass_shake.cur += (bass_shake.target - bass_shake.cur) * math.min(1, dt * cur_rate)
     if bass_shake.target <= 0.001 and bass_shake.cur < 0.004 then bass_shake.cur = 0.0 end
-    local punch_rate = if bass_shake.punch_target > bass_shake.punch then 14.0 else 6.0
+    local punch_rate = if bass_shake.punch_target > bass_shake.punch then 30.0 else 16.0
     bass_shake.punch += (bass_shake.punch_target - bass_shake.punch) * math.min(1, dt * punch_rate)
     if bass_shake.punch_target <= 0.001 and bass_shake.punch < 0.004 then bass_shake.punch = 0.0 end
+    -- multi-band envelopes for the deformation: fast attack, quick release
+    local sr = if bass_shake.sub_target > bass_shake.sub then 14.0 else 8.0
+    bass_shake.sub += (bass_shake.sub_target - bass_shake.sub) * math.min(1, dt * sr)
+    local kr = if bass_shake.kick_target > bass_shake.kick then 28.0 else 14.0
+    bass_shake.kick += (bass_shake.kick_target - bass_shake.kick) * math.min(1, dt * kr)
+    local mr = if bass_shake.lowmid_target > bass_shake.lowmid then 24.0 else 12.0
+    bass_shake.lowmid += (bass_shake.lowmid_target - bass_shake.lowmid) * math.min(1, dt * mr)
+    local cr = if bass_shake.click_target > bass_shake.click then 40.0 else 20.0
+    bass_shake.click += (bass_shake.click_target - bass_shake.click) * math.min(1, dt * cr)
+    local br = if bass_shake.beat_target > bass_shake.beat then 45.0 else 18.0
+    bass_shake.beat += (bass_shake.beat_target - bass_shake.beat) * math.min(1, dt * br)
     -- Frequencies track the actual frame rate (VISE ticks once per game frame): never above Nyquist. The
     -- frame-rate estimate is smoothed slowly and the suspension uses its own phase accumulator + envelope, so its
     -- motion is steady instead of drifting between fast and slow.
@@ -1794,29 +2020,35 @@ local function update_deform(dt: number)
         deform_ctl.last_env = 0.0
         deform_ctl.wake_n = 0
     end
-    local drive = math.clamp(bass_shake.cur * bass_shake.near, 0.0, 1.0)
-    local strength = math.clamp((state.bass_deform_strength or 80) / 100, 0, 1)
-    if drive > 0.02 then
+    local near = bass_shake.near or 0.0
+    local sub = math.clamp((bass_shake.sub or 0) * near, 0.0, 1.0)
+    local kick = math.clamp((bass_shake.kick or 0) * near, 0.0, 1.0)
+    local click = math.clamp((bass_shake.click or 0) * near, 0.0, 1.0)
+    local punch = math.clamp((bass_shake.punch or 0) * near, 0.0, 1.0)
+    local beat = math.clamp((bass_shake.beat or 0) * (bass_shake.conf or 0) * near, 0.0, 1.0)
+    local drive = math.max(sub, kick, punch, click, beat)
+    local strength = math.clamp((state.bass_deform_strength or 75) / 100 * (0.55 + 0.45 * (state.bass_shake_strength or 85) / 100), 0, 1)
+    if drive > 0.03 then
         deform_ctl.quiet_since = hair_ctl.clock
         if not deform_ctl.active then
             deform_ctl.active = true
             deform_ctl.last_send = -10
-            deform_ctl.wake_n = 1
             deform_ctl.wake_t = hair_ctl.clock
-            deform_init_wake(veh)
-        elseif (deform_ctl.wake_n or 0) < 2 and hair_ctl.clock - (deform_ctl.wake_t or 0) >= 0.6 then
-            deform_ctl.wake_n = (deform_ctl.wake_n or 0) + 1
-            deform_ctl.wake_t = hair_ctl.clock
-            deform_init_wake(veh)
+            -- create the game's deformation container once per vehicle (one tiny damage event)
+            if deform_ctl.woke_veh ~= veh then
+                deform_ctl.woke_veh = veh
+                deform_init_wake(veh)
+            end
         end
-        local buzz = 0.5 + 0.5 * math.sin(bass_shake.susp_phase * 2.0 + 0.7)
-        local env = math.clamp(drive * (0.85 + 0.15 * buzz), 0.0, 1.0)
+        local env = math.max(sub, kick)
         deform_ctl.last_env = env
-        if deform_ctl.last_send < 0 or hair_ctl.clock - deform_ctl.last_send >= 0.05 then
+        if deform_ctl.last_send < 0 or hair_ctl.clock - deform_ctl.last_send >= 0.02 then
             deform_ctl.last_send = hair_ctl.clock
-            send({ cmd = "deform_op", on = true, env = string.format("%.3f", env), str = string.format("%.3f", strength) })
+            send({ cmd = "deform_op", on = true, env = string.format("%.3f", env), sub = string.format("%.3f", sub),
+                kick = string.format("%.3f", kick), click = string.format("%.3f", click), beat = string.format("%.3f", beat),
+                punch = string.format("%.3f", punch), str = string.format("%.3f", strength) })
         end
-    elseif deform_ctl.active and hair_ctl.clock - deform_ctl.quiet_since >= 2.0 then
+    elseif deform_ctl.active and hair_ctl.clock - deform_ctl.quiet_since >= 0.30 then
         deform_reset()
     end
     if type(vise.log) == "function" and hair_ctl.clock - deform_ctl.dbg_t >= 2.0 then
@@ -1896,6 +2128,8 @@ local function update_debug_log()
     end
 end
 
+local PERF = { t = 0.0, n = 0 }
+
 vise.on_tick(function(dt: number)
     local k = key_down(state.hotkey)
     local p = pad_down(state.pad)
@@ -1940,5 +2174,15 @@ vise.on_tick(function(dt: number)
         local info = set_player_controls(true)
         menu_blocked = false
         if type(vise.log) == "function" then vise.log("menu: game controls restored (" .. info .. ")") end
+    end
+    PERF.t += dt
+    PERF.n += 1
+    if PERF.t >= 2.0 then
+        if type(vise.log) == "function" then
+            vise.log(string.format("perf: fps=%.1f dt=%.1fms deform=%s bass=%s menu=%s",
+                PERF.n / PERF.t, 1000.0 * PERF.t / PERF.n,
+                tostring(deform_ctl.active), tostring(bass_shake.active), tostring(open)))
+        end
+        PERF.t, PERF.n = 0.0, 0
     end
 end)

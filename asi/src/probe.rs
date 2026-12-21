@@ -8,7 +8,21 @@ use windows_sys::Win32::System::Memory::{VirtualQuery, MEMORY_BASIC_INFORMATION,
 
 pub const FN_LOOKUP: usize = 0x4f66960;
 
+pub static VQ_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static VQ_N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static VQ_MAX_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub unsafe fn readable(a: usize, n: usize) -> bool {
+    let t0 = std::time::Instant::now();
+    let r = readable_inner(a, n);
+    let ns = t0.elapsed().as_nanos() as u64;
+    VQ_NS.fetch_add(ns, std::sync::atomic::Ordering::Relaxed);
+    VQ_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    VQ_MAX_NS.fetch_max(ns, std::sync::atomic::Ordering::Relaxed);
+    r
+}
+
+unsafe fn readable_inner(a: usize, n: usize) -> bool {
     if a <= 0x10000 { return false; }
     let end = match a.checked_add(n) { Some(e) => e, None => return false };
     let mut cur = a;

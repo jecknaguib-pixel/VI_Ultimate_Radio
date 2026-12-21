@@ -3,32 +3,33 @@
 //! The 256-frame output blocks built by inject.rs are processed here on the audio thread:
 //! - optional low-shelf bass boost (`bass_boost_db`, 0..12 dB): one low-pass copy per channel is added back
 //!   scaled by (10^(dB/20) - 1), followed by a block peak limiter so the boosted block stays under 0 dBFS;
-//! - genre-agnostic low-frequency analysis, modelled after audio-reactive visualizers (MilkDrop/projectM
-//!   running-mean normalization) and MIR onset detectors (SuperFlux two-hop log-magnitude flux + adaptive
-//!   median/mean threshold, aubio style):
-//!   * three filtered bands per block: kick 28-90 Hz, bass-line 60-170 Hz and sub-bass 22-55 Hz (2nd-order
-//!     Butterworth high-pass + low-pass each). Their RMS levels feed two complementary measures:
-//!     - an absolute dBFS level (-42..-13 dBFS mapped to 0..1) so louder bass / bass boost shakes more;
-//!     - a running-mean-relative level (energy / ~6 s average, mapped around its typical 1.0), gated by the
-//!       absolute low-end presence so quiet masters and bass-light genres still respond while hiss or
-//!       high-frequency leakage in bass-less passages does not shake;
-//!     The blended target is smoothed with a 25 ms attack / 250 ms release into `energy`;
-//!   * a 2048-point Hann STFT every 256 samples (~187.5 frames/s) computes log-magnitude spectral flux over
-//!     the low bins 23..211 Hz (tapered 150..230 Hz), comparing the current frame against the 3-bin
-//!     frequency maximum of the frame two hops back (SuperFlux's vibrato/wobble rejection). Flux is divided
-//!     by a trailing 48-frame median + mean threshold, so hits trigger regardless of master loudness. The
-//!     excess becomes `punch`: an envelope with a 20 ms attack and 70 ms release that thumps on kicks and
-//!     808 notes while sustained bass keeps only the `energy` part.
-//!   * final level = 0.70 * energy + 0.40 * punch (clamped 0..1), published together with `punch` to link.rs
-//!     for the car/camera shake and future body/glass effects.
+//! - multi-band fast analysis (A + D + B + C):
+//!   * four band-pass filters per sample: sub 20-60 Hz, kick 60-120 Hz, low-mid 120-250 Hz and click
+//!     1-6 kHz; each band has its own fast envelope follower (3-15 ms attack, 45-180 ms release) mapped on a
+//!     dBFS scale (sub -44..-15, kick/low-mid -44..-14, click -42..-14 dBFS);
+//!   * click transient (D): the click band's fast envelope minus its 0.25 s average -> kick/hat "click"
+//!     trigger that still fires when the bass itself is a continuous wall; gated by low-end presence so
+//!     cymbals in bass-less passages do not trigger;
+//!   * short STFT (B): 1024-point Hann FFT every 128 samples (~375 hops/s, 21 ms window, 47 Hz bins) with a
+//!     light HPSS step (subtract the 5-bin frequency median, keep percussive energy) and two-hop SuperFlux
+//!     log-magnitude flux over bins 47..234 Hz; trailing 64-hop (171 ms) median/mean threshold, ratio
+//!     1.8..5.0 -> `punch` envelope (8 ms attack / 60 ms release);
+//!   * sustained `energy`: the sub/kick/low-mid RMS levels blended with a running-mean (~6 s) relative term,
+//!     25 ms attack / 250 ms release (drives slow swells and the shake amount);
+//!   * tempo / beat phase (C): the onset signal (max of punch and click) is kept for 4.1 s; every 64 blocks
+//!     an autocorrelation over lags of 200..110 BPM gives the tempo and confidence; a beat clock fires a
+//!     decaying `beat` pulse, re-synced by strong onsets;
+//!   * `level` = 0.70 * energy + 0.40 * punch (clamped 0..1); the Snapshot also carries sub, kick, lowmid,
+//!     click, beat, bpm and conf for the shake and the body-deformation groups.
 //! - settings live in atomics: `bass_shake`, `bass_motion_blur`, `bass_shake_threshold`,
-//!   `bass_shake_strength`, `bass_shake_buzz` (0..100%) and `bass_boost_db` (0..12 dB), loaded from vi_ultimate_radio.toml by `init()` /
-//!   changed from the F8 menu and hotkeys. Non-finite input samples are sanitised so a bad block can never poison
-//!   the filter/limiter state. Nothing here touches the game's audio engine or its radio volume setting.
+//!   `bass_shake_strength`, `bass_shake_buzz` (0..100%) and `bass_boost_db` (0..12 dB), loaded from
+//!   vi_ultimate_radio.toml by `init()` / changed from the F8 menu and hotkeys. Non-finite input samples are
+//!   sanitised so a bad block can never poison the filter/limiter state. Nothing here touches the game's
+//!   audio engine or its radio volume setting.
 
 use std::cell::UnsafeCell;
 use std::f32::consts::PI;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Once;
 
 use crate::inject::FRAMES;
@@ -40,40 +41,59 @@ pub const BOOST_MAX_DB: f32 = 12.0;
 const LIMIT_CEIL: f32 = 0.99;
 const LIMIT_RELEASE: f32 = 0.05;
 
-// Analysis geometry. One audio block is 256 frames = 5.333 ms at 48 kHz.
-const FFT_N: usize = 2048;
-const FLUX_WIN: usize = 48; // trailing threshold window: 48 blocks = 256 ms
-const FLUX_BINS: usize = 9; // bins 1..=9: 23.4..210.9 Hz (2048-point FFT at 48 kHz)
-const FLUX_WARMUP: u32 = 16; // blocks before the onset detector is trusted (~85 ms)
-const FLUX_LM_BINS: usize = FLUX_BINS + 2; // bins 0..=10 (needed for the 3-bin frequency max)
+// Analysis geometry. One audio block is 256 frames = 5.333 ms at 48 kHz (187.5 blocks/s).
+const FFT_N: usize = 1024;
+const HOP: usize = 128; // short STFT hop: 375 hops/s (2.667 ms)
+const HOP_DT: f32 = HOP as f32 / SR;
+const BLOCK_DT: f32 = FRAMES as f32 / SR;
+const FLUX_BINS: usize = 5; // 1024-point FFT: bins 1..=5 = 47..234 Hz
+const FLUX_LM_BINS: usize = FLUX_BINS + 2;
+const FLUX_WIN: usize = 64; // trailing threshold window: 64 hops = 171 ms
+const FLUX_WARMUP: u32 = 24;
 
 // Envelope time constants (seconds).
 const ENERGY_AGC_S: f32 = 6.0;
 const ENERGY_ATTACK_S: f32 = 0.025;
 const ENERGY_RELEASE_S: f32 = 0.25;
-const PUNCH_ATTACK_S: f32 = 0.020;
-const PUNCH_RELEASE_S: f32 = 0.070;
+const PUNCH_ATTACK_S: f32 = 0.008;
+const PUNCH_RELEASE_S: f32 = 0.060;
 
 // Final blend: sustained low-end energy + transient punch.
 const LEVEL_ENERGY_WEIGHT: f32 = 0.70;
 const LEVEL_PUNCH_WEIGHT: f32 = 0.40;
 
-// Onset mapping: ratio = flux / threshold; ratio 2.2 -> 0, 6.0 -> 1.
-const FLUX_RATIO_LO: f32 = 2.2;
-const FLUX_RATIO_HI: f32 = 6.0;
+// Onset mapping: ratio = flux / threshold; ratio 1.8 -> 0, 5.0 -> 1.
+const FLUX_RATIO_LO: f32 = 1.8;
+const FLUX_RATIO_HI: f32 = 5.0;
 const FLUX_THRESHOLD_MIX: f32 = 0.25; // threshold = median + 0.25 * (mean - median)
 const REL_GATE_ABS: f32 = 0.22; // absolute low-end level at which the relative term is fully open
 
+// Tempo tracking.
+const TEMPO_WIN: usize = 768; // 4.1 s of onset history
+const TEMPO_MIN_LAG: usize = 56; // 200 BPM at 187.5 blocks/s
+const TEMPO_MAX_LAG: usize = 102; // 110 BPM
+const TEMPO_PERIOD: u32 = 64; // recompute every 64 blocks (~0.34 s)
+
 static SHAKE_ON: AtomicBool = AtomicBool::new(true);
 static MOTION_BLUR: AtomicBool = AtomicBool::new(true);
-static THRESHOLD: AtomicU8 = AtomicU8::new(15);
+static THRESHOLD: AtomicU8 = AtomicU8::new(20);
 static STRENGTH: AtomicU8 = AtomicU8::new(85);
-static BUZZ: AtomicU8 = AtomicU8::new(70);
+static BUZZ: AtomicU8 = AtomicU8::new(60);
 static BOOST_DB: AtomicU32 = AtomicU32::new(0); // f32 bits, 0.0 dB
 static ENV_BITS: AtomicU32 = AtomicU32::new(0);
 static RMS_BITS: AtomicU32 = AtomicU32::new(0);
 static PUNCH_BITS: AtomicU32 = AtomicU32::new(0);
+static SUB_BITS: AtomicU32 = AtomicU32::new(0);
+static KICK_BITS: AtomicU32 = AtomicU32::new(0);
+static LOWMID_BITS: AtomicU32 = AtomicU32::new(0);
+static CLICK_BITS: AtomicU32 = AtomicU32::new(0);
+static BEAT_BITS: AtomicU32 = AtomicU32::new(0);
+static BPM_BITS: AtomicU32 = AtomicU32::new(0);
+static CONF_BITS: AtomicU32 = AtomicU32::new(0);
 static SEQ: AtomicU32 = AtomicU32::new(0);
+// analyzer timing (diagnostics): total ns and block count since the last log line
+static BASS_NS: AtomicU64 = AtomicU64::new(0);
+static BASS_BLOCKS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy)]
 struct Biquad {
@@ -150,6 +170,28 @@ impl Band {
     }
 }
 
+/// One-pole envelope follower on the block RMS of a band (per-block smoothing coefficients).
+#[derive(Clone, Copy)]
+struct Follower {
+    env: f32,
+    atk: f32,
+    rel: f32,
+}
+impl Follower {
+    fn new(atk_s: f32, rel_s: f32) -> Self {
+        Follower { env: 0.0, atk: 1.0 - (-BLOCK_DT / atk_s).exp(), rel: 1.0 - (-BLOCK_DT / rel_s).exp() }
+    }
+    fn reset(&mut self) {
+        self.env = 0.0;
+    }
+    #[inline]
+    fn step(&mut self, x: f32) -> f32 {
+        let c = if x > self.env { self.atk } else { self.rel };
+        self.env += (x - self.env) * c;
+        self.env
+    }
+}
+
 struct Fft {
     cos: Vec<f32>,
     sin: Vec<f32>,
@@ -195,59 +237,95 @@ impl Fft {
 struct Dsp {
     boost_l: Biquad,
     boost_r: Biquad,
-    kick: Band,
-    bass: Band,
     sub: Band,
+    kick: Band,
+    lowmid: Band,
+    click: Band,
+    fol_sub: Follower,
+    fol_kick: Follower,
+    fol_lowmid: Follower,
+    fol_click: Follower,
+    click_slow: f32,
+    click_slow_coef: f32,
+    click_env: f32,
+    click_atk: f32,
+    click_rel: f32,
+    // short STFT (1024 / hop 128)
     fft: Fft,
     win: Vec<f32>,
     ring: Vec<f32>,
     ring_pos: usize,
+    hop_count: usize,
     re: Vec<f32>,
     im: Vec<f32>,
-    // SuperFlux history: log-magnitude low bins of the two previous frames (bins 0..=FLUX_LM_BINS).
     lm_prev1: [f32; FLUX_LM_BINS],
     lm_prev2: [f32; FLUX_LM_BINS],
-    // Trailing flux window for the median/mean threshold.
     flux_hist: [f32; FLUX_WIN],
     flux_pos: usize,
     flux_sum: f32,
+    flux_w: [f32; FLUX_BINS],
+    hops: u32,
+    punch_raw: f32,
+    punch: f32,
+    p_atk: f32,
+    p_rel: f32,
+    onset_max: f32,
+    // tempo
+    onset_ring: [f32; TEMPO_WIN],
+    onset_pos: usize,
     blocks: u32,
+    bpm: f32,
+    conf: f32,
+    beat_timer: f32,
+    beat_pulse: f32,
+    // sustained energy
     mean_comb: f32,
     energy: f32,
-    punch: f32,
-    limiter: f32,
-    // Per-block smoothing coefficients (time constants above, computed once).
     agc_coef: f32,
     e_atk: f32,
     e_rel: f32,
-    p_atk: f32,
-    p_rel: f32,
-    flux_w: [f32; FLUX_BINS],
+    limiter: f32,
+    // outputs
+    out_sub: f32,
+    out_kick: f32,
+    out_lowmid: f32,
+    out_click: f32,
+    out_punch: f32,
+    out_beat: f32,
+    out_bpm: f32,
+    out_conf: f32,
 }
 
 impl Dsp {
     fn ready() -> Self {
         let win = (0..FFT_N).map(|i| (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / FFT_N as f64).cos()) as f32).collect();
-        let dt = FRAMES as f32 / SR;
         let mut flux_w = [0.0f32; FLUX_BINS];
         for (i, w) in flux_w.iter_mut().enumerate() {
             let k = (i + 1) as f32;
             let f = k * SR / FFT_N as f32;
-            *w = ((230.0 - f) / 80.0).clamp(0.0, 1.0);
-            if f <= 25.0 {
-                *w *= 0.5;
-            }
+            *w = ((280.0 - f) / 90.0).clamp(0.0, 1.0);
         }
         Dsp {
             boost_l: Biquad::lowpass(BOOST_CUTOFF_HZ, FILTER_Q),
             boost_r: Biquad::lowpass(BOOST_CUTOFF_HZ, FILTER_Q),
-            kick: Band::new(28.0, 90.0),
-            bass: Band::new(60.0, 170.0),
-            sub: Band::new(22.0, 55.0),
+            sub: Band::new(20.0, 60.0),
+            kick: Band::new(60.0, 120.0),
+            lowmid: Band::new(120.0, 250.0),
+            click: Band::new(1000.0, 6000.0),
+            fol_sub: Follower::new(0.015, 0.180),
+            fol_kick: Follower::new(0.006, 0.090),
+            fol_lowmid: Follower::new(0.006, 0.090),
+            fol_click: Follower::new(0.003, 0.045),
+            click_slow: 0.0,
+            click_slow_coef: 1.0 - (-BLOCK_DT / 0.25).exp(),
+            click_env: 0.0,
+            click_atk: 1.0 - (-BLOCK_DT / 0.004).exp(),
+            click_rel: 1.0 - (-BLOCK_DT / 0.045).exp(),
             fft: Fft::new(FFT_N),
             win,
             ring: vec![0.0; FFT_N],
             ring_pos: 0,
+            hop_count: 0,
             re: vec![0.0; FFT_N],
             im: vec![0.0; FFT_N],
             lm_prev1: [0.0; FLUX_LM_BINS],
@@ -255,47 +333,201 @@ impl Dsp {
             flux_hist: [0.0; FLUX_WIN],
             flux_pos: 0,
             flux_sum: 0.0,
+            flux_w,
+            hops: 0,
+            punch_raw: 0.0,
+            punch: 0.0,
+            p_atk: 1.0 - (-HOP_DT / PUNCH_ATTACK_S).exp(),
+            p_rel: 1.0 - (-HOP_DT / PUNCH_RELEASE_S).exp(),
+            onset_max: 0.0,
+            onset_ring: [0.0; TEMPO_WIN],
+            onset_pos: 0,
             blocks: 0,
+            bpm: 0.0,
+            conf: 0.0,
+            beat_timer: 0.0,
+            beat_pulse: 0.0,
             mean_comb: 0.0,
             energy: 0.0,
-            punch: 0.0,
+            agc_coef: 1.0 - (-BLOCK_DT / ENERGY_AGC_S).exp(),
+            e_atk: 1.0 - (-BLOCK_DT / ENERGY_ATTACK_S).exp(),
+            e_rel: 1.0 - (-BLOCK_DT / ENERGY_RELEASE_S).exp(),
             limiter: 1.0,
-            agc_coef: 1.0 - (-dt / ENERGY_AGC_S).exp(),
-            e_atk: 1.0 - (-dt / ENERGY_ATTACK_S).exp(),
-            e_rel: 1.0 - (-dt / ENERGY_RELEASE_S).exp(),
-            p_atk: 1.0 - (-dt / PUNCH_ATTACK_S).exp(),
-            p_rel: 1.0 - (-dt / PUNCH_RELEASE_S).exp(),
-            flux_w,
+            out_sub: 0.0,
+            out_kick: 0.0,
+            out_lowmid: 0.0,
+            out_click: 0.0,
+            out_punch: 0.0,
+            out_beat: 0.0,
+            out_bpm: 0.0,
+            out_conf: 0.0,
         }
     }
     fn reset(&mut self) {
         self.boost_l.reset();
         self.boost_r.reset();
-        self.kick.reset();
-        self.bass.reset();
         self.sub.reset();
+        self.kick.reset();
+        self.lowmid.reset();
+        self.click.reset();
+        self.fol_sub.reset();
+        self.fol_kick.reset();
+        self.fol_lowmid.reset();
+        self.fol_click.reset();
+        self.click_slow = 0.0;
+        self.click_env = 0.0;
         self.ring.fill(0.0);
         self.ring_pos = 0;
+        self.hop_count = 0;
         self.lm_prev1 = [0.0; FLUX_LM_BINS];
         self.lm_prev2 = [0.0; FLUX_LM_BINS];
         self.flux_hist = [0.0; FLUX_WIN];
         self.flux_pos = 0;
         self.flux_sum = 0.0;
+        self.hops = 0;
+        self.punch_raw = 0.0;
+        self.punch = 0.0;
+        self.onset_max = 0.0;
+        self.onset_ring = [0.0; TEMPO_WIN];
+        self.onset_pos = 0;
         self.blocks = 0;
+        self.bpm = 0.0;
+        self.conf = 0.0;
+        self.beat_timer = 0.0;
+        self.beat_pulse = 0.0;
         self.mean_comb = 0.0;
         self.energy = 0.0;
-        self.punch = 0.0;
         self.limiter = 1.0;
+        self.out_sub = 0.0;
+        self.out_kick = 0.0;
+        self.out_lowmid = 0.0;
+        self.out_click = 0.0;
+        self.out_punch = 0.0;
+        self.out_beat = 0.0;
+        self.out_bpm = 0.0;
+        self.out_conf = 0.0;
     }
     fn flux_threshold(&self) -> f32 {
         let mut sorted = self.flux_hist;
-        sorted.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let med = sorted[FLUX_WIN / 2];
         let mean = self.flux_sum / FLUX_WIN as f32;
-        (med + FLUX_THRESHOLD_MIX * (mean - med)).max(1e-4)
+        med + FLUX_THRESHOLD_MIX * (mean - med)
     }
 
-    /// Process one block. Returns `(level, punch, bass_rms)`; on `ok == false` resets all state and returns zeros.
+    /// One 128-sample hop of the short STFT: HPSS-lite percussive flux on the low bins -> punch envelope.
+    fn run_hop(&mut self) {
+        for i in 0..FFT_N {
+            let idx = (self.ring_pos + i) % FFT_N;
+            self.re[i] = self.ring[idx] * self.win[i];
+            self.im[i] = 0.0;
+        }
+        self.fft.run(&mut self.re, &mut self.im);
+        let mut mag = [0.0f32; FLUX_LM_BINS + 2];
+        for (k, m) in mag.iter_mut().enumerate() {
+            *m = (self.re[k] * self.re[k] + self.im[k] * self.im[k]).sqrt();
+        }
+        let mut cur_lm = [0.0f32; FLUX_LM_BINS];
+        for (k, slot) in cur_lm.iter_mut().enumerate() {
+            let mut nb = [0.0f32; 5];
+            for (j, n) in nb.iter_mut().enumerate() {
+                let idx = (k + j).saturating_sub(2).min(FLUX_LM_BINS + 1);
+                *n = mag[idx];
+            }
+            nb.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let perc = (mag[k] - nb[2]).max(0.0);
+            *slot = (1.0 + 100.0 * perc).ln();
+        }
+        let mut flux = 0f32;
+        for k in 1..=FLUX_BINS {
+            let reference = self.lm_prev2[k - 1].max(self.lm_prev2[k]).max(self.lm_prev2[k + 1]);
+            let diff = cur_lm[k] - reference;
+            if diff > 0.0 {
+                flux += diff * self.flux_w[k - 1];
+            }
+        }
+        self.lm_prev2 = self.lm_prev1;
+        self.lm_prev1 = cur_lm;
+        self.flux_sum -= self.flux_hist[self.flux_pos];
+        self.flux_hist[self.flux_pos] = flux;
+        self.flux_sum += flux;
+        self.flux_pos = (self.flux_pos + 1) % FLUX_WIN;
+        self.flux_sum = self.flux_sum.max(0.0);
+        let threshold = self.flux_threshold().max(1e-6);
+        let ratio = flux / threshold;
+        let first = self.hops == 0;
+        self.hops = self.hops.saturating_add(1);
+        let raw = ((ratio - FLUX_RATIO_LO) / (FLUX_RATIO_HI - FLUX_RATIO_LO)).clamp(0.0, 1.0);
+        self.punch_raw = if first || self.hops <= FLUX_WARMUP { 0.0 } else { raw };
+        let c = if self.punch_raw > self.punch { self.p_atk } else { self.p_rel };
+        self.punch += (self.punch_raw - self.punch) * c;
+        if self.punch > self.onset_max { self.onset_max = self.punch; }
+    }
+
+    /// Tempo from the autocorrelation of the onset history (lags of 200..110 BPM).
+    fn update_tempo(&mut self) {
+        let mut x = [0.0f32; TEMPO_WIN];
+        for (i, v) in x.iter_mut().enumerate() {
+            *v = self.onset_ring[(self.onset_pos + i) % TEMPO_WIN];
+        }
+        let mean = x.iter().sum::<f32>() / TEMPO_WIN as f32;
+        for v in x.iter_mut() { *v -= mean; }
+        let mut e0 = 0.0f32;
+        for v in &x { e0 += v * v; }
+        if e0 < 1e-6 {
+            self.conf *= 0.5;
+            return;
+        }
+        let ac = |lag: usize| -> f32 {
+            let mut s = 0.0f32;
+            let mut ea = 0.0f32;
+            let mut eb = 0.0f32;
+            for i in 0..(TEMPO_WIN - lag) {
+                let a = x[i];
+                let b = x[i + lag];
+                s += a * b;
+                ea += a * a;
+                eb += b * b;
+            }
+            s / (ea * eb).sqrt().max(1e-9)
+        };
+        let mut best_lag = 0usize;
+        let mut best = 0.0f32;
+        for lag in TEMPO_MIN_LAG..=TEMPO_MAX_LAG {
+            let r = ac(lag);
+            if r > best {
+                best = r;
+                best_lag = lag;
+            }
+        }
+        if best_lag > 0 && best > 0.18 {
+            let mut lag = best_lag as f32;
+            if best_lag > TEMPO_MIN_LAG && best_lag < TEMPO_MAX_LAG {
+                let r0 = ac(best_lag - 1);
+                let r2 = ac(best_lag + 1);
+                let den = r0 - 2.0 * best + r2;
+                if den.abs() > 1e-6 {
+                    lag += 0.5 * (r0 - r2) / den;
+                }
+            }
+            let bpm = 60.0 / (lag * BLOCK_DT);
+            if bpm.is_finite() && bpm > 100.0 && bpm < 210.0 {
+                if self.bpm <= 0.0 {
+                    self.bpm = bpm;
+                } else {
+                    self.bpm += (bpm - self.bpm) * 0.35;
+                }
+                self.conf = best.min(1.0);
+            }
+        } else {
+            self.conf *= 0.6;
+            if self.conf < 0.05 {
+                self.bpm = 0.0;
+                self.conf = 0.0;
+            }
+        }
+    }
+
     fn process(&mut self, blk: &mut [f32; FRAMES * 3], ok: bool, db: f32) -> (f32, f32, f32) {
         if !ok {
             self.reset();
@@ -336,66 +568,64 @@ impl Dsp {
             self.limiter = 1.0;
         }
 
-        // Time-domain filter bank + STFT ring on the final mono block.
-        let mut sum_k = 0f32;
-        let mut sum_b = 0f32;
+        // Time-domain filter bank + short-STFT ring on the final mono block.
         let mut sum_s = 0f32;
+        let mut sum_k = 0f32;
+        let mut sum_m = 0f32;
+        let mut sum_c = 0f32;
         for k in 0..FRAMES {
             let mono = (blk[k] + blk[FRAMES + k]) * 0.5;
             blk[2 * FRAMES + k] = mono;
-            let kv = self.kick.process(mono);
-            let bv = self.bass.process(mono);
             let sv = self.sub.process(mono);
-            sum_k += kv * kv;
-            sum_b += bv * bv;
+            let kv = self.kick.process(mono);
+            let mv = self.lowmid.process(mono);
+            let cv = self.click.process(mono);
             sum_s += sv * sv;
+            sum_k += kv * kv;
+            sum_m += mv * mv;
+            sum_c += cv * cv;
             self.ring[self.ring_pos] = mono;
             self.ring_pos = (self.ring_pos + 1) % FFT_N;
-        }
-        let kr = (sum_k / FRAMES as f32).sqrt();
-        let br = (sum_b / FRAMES as f32).sqrt();
-        let sr = (sum_s / FRAMES as f32).sqrt();
-
-        // 2048-point Hann STFT over the newest 2048 samples, then two-hop SuperFlux low-band flux.
-        for i in 0..FFT_N {
-            let idx = (self.ring_pos + i) % FFT_N;
-            self.re[i] = self.ring[idx] * self.win[i];
-            self.im[i] = 0.0;
-        }
-        self.fft.run(&mut self.re, &mut self.im);
-        let mut cur_lm = [0.0f32; FLUX_LM_BINS];
-        for (k, slot) in cur_lm.iter_mut().enumerate() {
-            let mag = (self.re[k] * self.re[k] + self.im[k] * self.im[k]).sqrt();
-            *slot = (1.0 + 100.0 * mag).ln();
-        }
-        let mut flux = 0f32;
-        for k in 1..=FLUX_BINS {
-            let reference = self.lm_prev2[k - 1].max(self.lm_prev2[k]).max(self.lm_prev2[k + 1]);
-            let diff = cur_lm[k] - reference;
-            if diff > 0.0 {
-                flux += diff * self.flux_w[k - 1];
+            self.hop_count += 1;
+            if self.hop_count >= HOP {
+                self.hop_count = 0;
+                self.run_hop();
             }
         }
-        self.lm_prev2 = self.lm_prev1;
-        self.lm_prev1 = cur_lm;
+        let inv = 1.0 / FRAMES as f32;
+        let sr_rms = (sum_s * inv).sqrt();
+        let kr_rms = (sum_k * inv).sqrt();
+        let mr_rms = (sum_m * inv).sqrt();
+        let cr_rms = (sum_c * inv).sqrt();
+        let br = (0.5 * (kr_rms * kr_rms + mr_rms * mr_rms)).sqrt();
 
-        // Trailing median/mean threshold includes the current frame (matches the offline prototype).
-        self.flux_sum -= self.flux_hist[self.flux_pos];
-        self.flux_hist[self.flux_pos] = flux;
-        self.flux_sum += flux;
-        self.flux_pos = (self.flux_pos + 1) % FLUX_WIN;
-        self.flux_sum = self.flux_sum.max(0.0);
-        let threshold = self.flux_threshold();
-        let ratio = flux / threshold;
-        let first = self.blocks == 0;
-        self.blocks = self.blocks.saturating_add(1);
+        // Fast band envelopes -> 0..1 levels.
+        let env_s = self.fol_sub.step(sr_rms);
+        let env_k = self.fol_kick.step(kr_rms);
+        let env_m = self.fol_lowmid.step(mr_rms);
+        let env_c = self.fol_click.step(cr_rms);
+        let lvl_sub = level_db(env_s, -44.0, -15.0);
+        let lvl_kick = level_db(env_k, -44.0, -14.0);
+        let lvl_lowmid = level_db(env_m, -44.0, -14.0);
 
-        // Blended sustained low-end level: absolute dBFS + running-mean-relative energy (gated by presence).
-        let abs_k = level_db(kr, -42.0, -13.0);
+        // Click transient: fast click band minus its slow average, gated by low-end presence.
+        let c_fast = level_db(env_c, -42.0, -14.0);
+        self.click_slow += (c_fast - self.click_slow) * self.click_slow_coef;
+        let click_tr = ((c_fast - self.click_slow) * 3.0).clamp(0.0, 1.0);
+        let cc = if click_tr > self.click_env { self.click_atk } else { self.click_rel };
+        self.click_env += (click_tr - self.click_env) * cc;
+        let low_presence = lvl_sub.max(lvl_kick);
+        let g0 = (low_presence / 0.22).clamp(0.0, 1.0);
+        let low_gate = g0 * g0 * (3.0 - 2.0 * g0);
+        let click_out = (self.click_env * low_gate).clamp(0.0, 1.0);
+
+        // Sustained energy: absolute dBFS + running-mean-relative level (6 s AGC), gated by presence.
+        let abs_k = level_db(kr_rms, -42.0, -13.0);
         let abs_b = level_db(br, -42.0, -13.0);
-        let abs_s = level_db(sr, -44.0, -15.0);
+        let abs_s = level_db(sr_rms, -44.0, -15.0);
         let abs_comb = 0.38 * abs_k + 0.37 * abs_b + 0.25 * abs_s;
-        let comb = 0.45 * kr * kr + 0.35 * br * br + 0.20 * sr * sr;
+        let comb = 0.45 * kr_rms * kr_rms + 0.35 * br * br + 0.20 * sr_rms * sr_rms;
+        let first = self.blocks == 0;
         if first {
             self.mean_comb = comb;
         } else {
@@ -406,20 +636,54 @@ impl Dsp {
         let g = (abs_comb / REL_GATE_ABS).clamp(0.0, 1.0);
         let gate = g * g * (3.0 - 2.0 * g);
         let target_energy = (0.55 * abs_comb + 0.45 * rel_level * gate).clamp(0.0, 1.0);
+        let ce = if target_energy > self.energy { self.e_atk } else { self.e_rel };
+        self.energy += (target_energy - self.energy) * ce;
 
         // Punch needs real low-end presence too, otherwise filter leakage in bass-less passages would fire it.
-        let raw_pt = ((ratio - FLUX_RATIO_LO) / (FLUX_RATIO_HI - FLUX_RATIO_LO)).clamp(0.0, 1.0);
-        let pt = if self.blocks <= FLUX_WARMUP || abs_comb < 0.02 { 0.0 } else { raw_pt * gate };
-        let c = if target_energy > self.energy { self.e_atk } else { self.e_rel };
-        self.energy += (target_energy - self.energy) * c;
-        let cp = if pt > self.punch { self.p_atk } else { self.p_rel };
-        self.punch += (pt - self.punch) * cp;
-        let level = (LEVEL_ENERGY_WEIGHT * self.energy + LEVEL_PUNCH_WEIGHT * self.punch).clamp(0.0, 1.0);
-        if !level.is_finite() || !self.punch.is_finite() || !br.is_finite() {
+        let punch_out = (self.punch * gate).clamp(0.0, 1.0);
+        let level = (LEVEL_ENERGY_WEIGHT * self.energy + LEVEL_PUNCH_WEIGHT * punch_out).clamp(0.0, 1.0);
+
+        // Onset history + tempo / beat clock (block rate 187.5 Hz).
+        let onset_now = punch_out.max(click_out);
+        self.onset_ring[self.onset_pos] = onset_now;
+        self.onset_pos = (self.onset_pos + 1) % TEMPO_WIN;
+        self.blocks = self.blocks.saturating_add(1);
+        if self.blocks >= (TEMPO_WIN as u32) && self.blocks % TEMPO_PERIOD == 0 {
+            self.update_tempo();
+        }
+        if self.conf > 0.2 && self.bpm > 80.0 {
+            let period = 60.0 / self.bpm;
+            if self.beat_timer <= 0.0 && self.beat_pulse < 0.05 {
+                self.beat_timer = period;
+            }
+            self.beat_timer -= BLOCK_DT;
+            if onset_now > 0.35 && self.beat_timer > 0.35 * period {
+                self.beat_timer = 0.0;
+            }
+            if self.beat_timer <= 0.0 {
+                self.beat_timer += period;
+                self.beat_pulse = 1.0;
+            }
+            self.beat_pulse *= (-BLOCK_DT / 0.09).exp();
+        } else {
+            self.beat_pulse *= (-BLOCK_DT / 0.03).exp();
+            self.beat_timer = 0.0;
+        }
+        self.onset_max = 0.0;
+
+        self.out_sub = lvl_sub;
+        self.out_kick = lvl_kick;
+        self.out_lowmid = lvl_lowmid;
+        self.out_click = click_out;
+        self.out_punch = punch_out;
+        self.out_beat = self.beat_pulse.clamp(0.0, 1.0);
+        self.out_bpm = self.bpm;
+        self.out_conf = self.conf;
+        if !level.is_finite() || !punch_out.is_finite() || !br.is_finite() || !lvl_sub.is_finite() || !click_out.is_finite() {
             self.reset();
             return (0.0, 0.0, 0.0);
         }
-        (level, self.punch, br)
+        (level, punch_out, br)
     }
 }
 
@@ -470,12 +734,14 @@ pub fn level_from_rms(rms: f32) -> f32 {
     level_db(rms, -48.0, -12.0)
 }
 
-/// Car-shake strength 0..1 from the smoothed bass level, with a threshold and strength (both 0..100%).
-/// Below the threshold nothing happens; above it the level ramps to 1 at full bass and is scaled by strength.
+/// Car-shake strength 0..1 from the bass drive, with a threshold and strength (both 0..100%).
+/// Below the threshold nothing happens; above it the drive ramps to 1 at full bass and is scaled by
+/// strength squared (perceived vibration strength grows roughly as amplitude^0.7, so the squared slider
+/// gives an even feel per step; 85% leaves ~28% headroom to 100%).
 pub fn shake_amount(level: f32, threshold_pct: u8, strength_pct: u8) -> f32 {
     let thr = threshold_pct.min(100) as f32 / 100.0;
-    let strength = strength_pct.min(100) as f32 / 100.0;
-    if strength <= 0.0 || level <= thr {
+    let strength = (strength_pct.min(100) as f32 / 100.0).powi(2);
+    if strength <= 0.0 || threshold_pct >= 100 || level <= thr {
         return 0.0;
     }
     let span = (1.0 - thr).max(0.01);
@@ -487,9 +753,9 @@ pub fn init() {
     ensure_dsp();
     let shake = crate::source::config_bool("bass_shake", true);
     let blur = crate::source::config_bool("bass_motion_blur", true);
-    let threshold = crate::source::config_num("bass_shake_threshold").filter(|n| n.is_finite()).unwrap_or(15.0).round().clamp(0.0, 100.0) as u8;
+    let threshold = crate::source::config_num("bass_shake_threshold").filter(|n| n.is_finite()).unwrap_or(20.0).round().clamp(0.0, 100.0) as u8;
     let strength = crate::source::config_num("bass_shake_strength").filter(|n| n.is_finite()).unwrap_or(85.0).round().clamp(0.0, 100.0) as u8;
-    let buzz = crate::source::config_num("bass_shake_buzz").filter(|n| n.is_finite()).unwrap_or(70.0).round().clamp(0.0, 100.0) as u8;
+    let buzz = crate::source::config_num("bass_shake_buzz").filter(|n| n.is_finite()).unwrap_or(60.0).round().clamp(0.0, 100.0) as u8;
     let boost = crate::source::config_num("bass_boost_db").filter(|n| n.is_finite()).unwrap_or(0.0).clamp(0.0, BOOST_MAX_DB as f64) as f32;
     SHAKE_ON.store(shake, Ordering::SeqCst);
     MOTION_BLUR.store(blur, Ordering::SeqCst);
@@ -498,7 +764,7 @@ pub fn init() {
     BUZZ.store(buzz, Ordering::SeqCst);
     BOOST_DB.store(boost.to_bits(), Ordering::SeqCst);
     crate::log(&format!(
-        "bass: shake={shake} blur={blur} threshold={threshold}% strength={strength}% buzz={buzz}% boost={boost:+.1} dB (3-band filters + 2048 STFT two-hop flux, adaptive threshold, running-mean AGC)"
+        "bass: shake={shake} blur={blur} threshold={threshold}% strength={strength}% buzz={buzz}% boost={boost:+.1} dB (sub/kick/low-mid/click envelopes + 1024/128 HPSS flux + tempo/beat)"
     ));
 }
 
@@ -579,6 +845,13 @@ pub struct Snapshot {
     pub level: f32,
     pub rms: f32,
     pub punch: f32,
+    pub sub: f32,
+    pub kick: f32,
+    pub lowmid: f32,
+    pub click: f32,
+    pub beat: f32,
+    pub bpm: f32,
+    pub conf: f32,
     pub seq: u32,
 }
 
@@ -588,12 +861,20 @@ pub fn snapshot() -> Snapshot {
         level: f32::from_bits(ENV_BITS.load(Ordering::Relaxed)),
         rms: f32::from_bits(RMS_BITS.load(Ordering::Relaxed)),
         punch: f32::from_bits(PUNCH_BITS.load(Ordering::Relaxed)),
+        sub: f32::from_bits(SUB_BITS.load(Ordering::Relaxed)),
+        kick: f32::from_bits(KICK_BITS.load(Ordering::Relaxed)),
+        lowmid: f32::from_bits(LOWMID_BITS.load(Ordering::Relaxed)),
+        click: f32::from_bits(CLICK_BITS.load(Ordering::Relaxed)),
+        beat: f32::from_bits(BEAT_BITS.load(Ordering::Relaxed)),
+        bpm: f32::from_bits(BPM_BITS.load(Ordering::Relaxed)),
+        conf: f32::from_bits(CONF_BITS.load(Ordering::Relaxed)),
         seq: SEQ.load(Ordering::Relaxed),
     }
 }
 
 /// Process one 256-frame block built by inject.rs: apply the bass boost (and limiter) to L/R, then run the
-/// 3-band / STFT analysis on the final mono block. `ok = false` is a silent/underrun block: all state resets.
+/// multi-band / short-STFT / tempo analysis on the final mono block. `ok = false` is a silent/underrun block:
+/// all state resets.
 pub unsafe fn shape_block(blk: &mut [f32; FRAMES * 3], ok: bool) {
     ensure_dsp();
     let Some(d) = (*DSP.0.get()).as_mut() else { return };
@@ -602,14 +883,38 @@ pub unsafe fn shape_block(blk: &mut [f32; FRAMES * 3], ok: bool) {
         ENV_BITS.store(0.0f32.to_bits(), Ordering::Relaxed);
         RMS_BITS.store(0.0f32.to_bits(), Ordering::Relaxed);
         PUNCH_BITS.store(0.0f32.to_bits(), Ordering::Relaxed);
+        SUB_BITS.store(0.0f32.to_bits(), Ordering::Relaxed);
+        KICK_BITS.store(0.0f32.to_bits(), Ordering::Relaxed);
+        LOWMID_BITS.store(0.0f32.to_bits(), Ordering::Relaxed);
+        CLICK_BITS.store(0.0f32.to_bits(), Ordering::Relaxed);
+        BEAT_BITS.store(0.0f32.to_bits(), Ordering::Relaxed);
+        BPM_BITS.store(0.0f32.to_bits(), Ordering::Relaxed);
+        CONF_BITS.store(0.0f32.to_bits(), Ordering::Relaxed);
         SEQ.fetch_add(1, Ordering::Relaxed);
         return;
     }
+    let t0 = std::time::Instant::now();
     let (level, punch, br) = d.process(blk, true, boost_db());
+    let ns = t0.elapsed().as_nanos() as u64;
     ENV_BITS.store(level.to_bits(), Ordering::Relaxed);
     RMS_BITS.store(br.to_bits(), Ordering::Relaxed);
     PUNCH_BITS.store(punch.to_bits(), Ordering::Relaxed);
+    SUB_BITS.store(d.out_sub.to_bits(), Ordering::Relaxed);
+    KICK_BITS.store(d.out_kick.to_bits(), Ordering::Relaxed);
+    LOWMID_BITS.store(d.out_lowmid.to_bits(), Ordering::Relaxed);
+    CLICK_BITS.store(d.out_click.to_bits(), Ordering::Relaxed);
+    BEAT_BITS.store(d.out_beat.to_bits(), Ordering::Relaxed);
+    BPM_BITS.store(d.out_bpm.to_bits(), Ordering::Relaxed);
+    CONF_BITS.store(d.out_conf.to_bits(), Ordering::Relaxed);
     SEQ.fetch_add(1, Ordering::Relaxed);
+    // timing diagnostics: average analysis time per block, logged every ~10 s
+    BASS_NS.fetch_add(ns, Ordering::Relaxed);
+    let nb = BASS_BLOCKS.fetch_add(1, Ordering::Relaxed) + 1;
+    if nb >= 1875 {
+        let total = BASS_NS.swap(0, Ordering::Relaxed);
+        BASS_BLOCKS.store(0, Ordering::Relaxed);
+        crate::log(&format!("bass: analyze {:.1} us/block ({} blocks, {:.1}% of one core)", total as f64 / nb as f64 / 1000.0, nb, total as f64 / (nb as f64 * BLOCK_DT as f64 * 1e6) * 100.0));
+    }
 }
 
 #[cfg(test)]
@@ -644,7 +949,7 @@ mod tests {
     #[test]
     fn shake_amount_respects_threshold_and_strength() {
         assert_eq!(shake_amount(0.2, 30, 50), 0.0); // below threshold
-        assert!((shake_amount(1.0, 30, 50) - 0.5).abs() < 1e-5);
+        assert!((shake_amount(1.0, 30, 50) - 0.25).abs() < 1e-5); // strength squared
         assert!((shake_amount(0.65, 30, 100) - 0.5).abs() < 1e-4);
         assert_eq!(shake_amount(1.0, 30, 0), 0.0);
         assert_eq!(shake_amount(1.0, 100, 100), 0.0);
@@ -665,6 +970,7 @@ mod tests {
         let mut blk = [0.0f32; FRAMES * 3];
         let mut max_level = 0.0f32;
         let mut max_punch = 0.0f32;
+        let mut max_sub = 0.0f32;
         let mut n = 0usize;
         for b in 0..300usize {
             for k in 0..FRAMES {
@@ -681,13 +987,15 @@ mod tests {
             if b > 30 {
                 max_level = max_level.max(level);
                 max_punch = max_punch.max(punch);
+                max_sub = max_sub.max(d.out_sub);
             }
             assert!(rms.is_finite() && level.is_finite() && punch.is_finite());
         }
         assert!(max_level > 0.35, "55 Hz tone level {max_level}");
-        assert!(max_punch > 0.15, "55 Hz tone punch {max_punch}");
+        assert!(max_punch > 0.10, "55 Hz tone punch {max_punch}");
+        assert!(max_sub > 0.3, "55 Hz tone sub {max_sub}");
 
-        // A loud 4 kHz tone lies entirely outside the low bands and must not drive the level.
+        // A loud 4 kHz tone lies outside the low bands and must not drive the level (click stays gated).
         let mut d2 = Dsp::ready();
         let mut hi_level = 0.0f32;
         for b in 0..300usize {

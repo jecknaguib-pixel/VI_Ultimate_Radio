@@ -57,7 +57,7 @@ static LAST_STATE: LazyLock<Mutex<(String, Instant)>> = LazyLock::new(|| Mutex::
 static PENDING: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
 const NAME: &[u8] = b"vi_ultimate_radio";
-const VERSION: &[u8] = b"1.0.0pr";
+const VERSION: &[u8] = b"1.1.0";
 const AUTHOR: &[u8] = b"vzlslvt";
 const EVT_CMD: &[u8] = b"viradio:cmd";
 
@@ -301,7 +301,7 @@ pub fn state_json(title: &str, artist: &str, status: &str) -> String {
     sources.push(']');
     let mode = crate::source::requested_mode();
     format!(
-        "{{\"author\":\"vzlslvt\",\"version\":\"1.0.0pr\",\"source\":\"{}\",\"label\":\"{}\",\"mode\":\"{}\",\"station\":\"{}\",\"title\":\"{}\",\"artist\":\"{}\",\"status\":\"{}\",\"hotkey\":\"{}\",\"pad\":\"{}\",\"autostart\":{},\"pause_on_start\":{},\"vol_car\":{},\"vol_portable\":{},\"in_car\":{},\"volume\":{},\"bass_shake\":{},\"bass_motion_blur\":{},\"bass_shake_threshold\":{},\"bass_shake_strength\":{},\"bass_shake_buzz\":{},\"bass_boost_db\":{},\"lang\":\"{}\",\"sources\":{}}}",
+        "{{\"author\":\"vzlslvt\",\"version\":\"1.1.0\",\"source\":\"{}\",\"label\":\"{}\",\"mode\":\"{}\",\"station\":\"{}\",\"title\":\"{}\",\"artist\":\"{}\",\"status\":\"{}\",\"hotkey\":\"{}\",\"pad\":\"{}\",\"autostart\":{},\"pause_on_start\":{},\"vol_car\":{},\"vol_portable\":{},\"in_car\":{},\"volume\":{},\"volume_bar\":{},\"wheel_help\":{},\"bass_shake\":{},\"bass_motion_blur\":{},\"bass_shake_threshold\":{},\"bass_shake_strength\":{},\"bass_shake_buzz\":{},\"bass_boost_db\":{},\"lang\":\"{}\",\"sources\":{}}}",
         cur.id,
         crate::source::json_escape(cur.label),
         crate::source::json_escape(&mode),
@@ -317,6 +317,8 @@ pub fn state_json(title: &str, artist: &str, status: &str) -> String {
         crate::volume::level(false),
         if crate::volume::in_car() { "true" } else { "false" },
         crate::volume::current(),
+        if crate::source::config_bool("volume_bar", true) { "true" } else { "false" },
+        if crate::source::config_bool("wheel_help", true) { "true" } else { "false" },
         if crate::bass::shake_enabled() { "true" } else { "false" },
         if crate::bass::motion_blur_enabled() { "true" } else { "false" },
         crate::bass::shake_threshold(),
@@ -344,10 +346,12 @@ pub fn emit_volume_event_for(car: bool) {
 
 /// Emit the current bass-shake amount (0..1) for the Luau side, which applies the game's gameplay-camera shake
 /// native each tick. Sent from the link thread at ~20 Hz while active and once when it returns to zero.
-pub fn emit_bass_event(amount: f32, punch: f32) {
+pub fn emit_bass_event(amount: f32, punch: f32, sub: f32, kick: f32, lowmid: f32, click: f32, beat: f32, bpm: f32, conf: f32) {
     if has_host() {
-        emit("viradio:bass", &format!("{{\"amount\":{:.3},\"punch\":{:.3}}}",
-            amount.clamp(0.0, 1.0), punch.clamp(0.0, 1.0)));
+        emit("viradio:bass", &format!(
+            "{{\"amount\":{:.3},\"punch\":{:.3},\"sub\":{:.3},\"kick\":{:.3},\"lowmid\":{:.3},\"click\":{:.3},\"beat\":{:.3},\"bpm\":{:.1},\"conf\":{:.3}}}",
+            amount.clamp(0.0, 1.0), punch.clamp(0.0, 1.0), sub.clamp(0.0, 1.0), kick.clamp(0.0, 1.0),
+            lowmid.clamp(0.0, 1.0), click.clamp(0.0, 1.0), beat.clamp(0.0, 1.0), bpm.clamp(0.0, 300.0), conf.clamp(0.0, 1.0)));
     }
 }
 

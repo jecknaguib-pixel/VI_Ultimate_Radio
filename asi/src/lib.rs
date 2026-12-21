@@ -7,7 +7,7 @@
 #![allow(clippy::missing_safety_doc)]
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use windows_sys::Win32::Foundation::{CloseHandle, FreeLibrary, GetLastError, BOOL, ERROR_ALREADY_EXISTS, HANDLE, HMODULE, HINSTANCE, TRUE};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleExW, GetModuleHandleW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS};
 use windows_sys::Win32::System::ProcessStatus::{EnumProcessModules, GetModuleFileNameExW, GetModuleInformation, MODULEINFO};
@@ -76,10 +76,15 @@ static mut INSTANCE: HANDLE = std::ptr::null_mut();
 
 /// Log file next to the DLL: vi_ultimate_radio.log (append). Keep the handle open: opening and
 /// closing the file for every debug line on the game drive caused periodic stalls.
+pub static LOG_NS: AtomicU64 = AtomicU64::new(0);
+pub static LOG_N: AtomicU64 = AtomicU64::new(0);
+pub static LOG_MAX_NS: AtomicU64 = AtomicU64::new(0);
+
 pub fn log(msg: &str) {
     use std::fs::{File, OpenOptions};
     static LOG_FILE: std::sync::LazyLock<std::sync::Mutex<Option<File>>> =
         std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+    let t_log = std::time::Instant::now();
     let Ok(mut guard) = LOG_FILE.lock() else { return };
     if guard.is_none() {
         let path = our_dir().join("vi_ultimate_radio.log");
@@ -91,6 +96,10 @@ pub fn log(msg: &str) {
             *guard = None;
         }
     }
+    let ns = t_log.elapsed().as_nanos() as u64;
+    LOG_NS.fetch_add(ns, Ordering::Relaxed);
+    LOG_N.fetch_add(1, Ordering::Relaxed);
+    LOG_MAX_NS.fetch_max(ns, Ordering::Relaxed);
 }
 
 pub fn our_dir() -> std::path::PathBuf {
@@ -281,7 +290,7 @@ unsafe extern "system" fn main_thread(_: *mut core::ffi::c_void) -> u32 {
 
 fn start_up() -> u32 { unsafe {
     log(&format!("vi_ultimate_radio loaded from {}", our_dir().display()));
-    log("VI Ultimate Radio by vzlslvt (v1.0.0pr)");
+    log("VI Ultimate Radio by vzlslvt (v1.1.0)");
     // one active copy per game process
     let name: Vec<u16> = format!("Local\\vi_ultimate_radio_{}", std::process::id()).encode_utf16().chain(Some(0)).collect();
     let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
