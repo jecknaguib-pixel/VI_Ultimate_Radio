@@ -522,7 +522,7 @@ local TR: { [string]: { [string]: string } } = {
         title = "VI Ultimate Radio",
         tab_menu = "Menu", tab_settings = "Settings", tab_bass = "Bass", tab_controls = "Controls", tab_help = "Help", tab_sources = "Sources",
         ui_default = "Default", ui_higher = "Higher", ui_lower = "Lower", ui_on = "On", ui_off = "Off",
-        author = "Author", by = "by vzlslvt  -  1.1.1", config_file = "Config file", config_path = "plugins/vi_ultimate_radio.toml",
+        author = "Author", by = "by vzlslvt  -  1.1.2", config_file = "Config file", config_path = "plugins/vi_ultimate_radio.toml",
         not_selected = "not selected", not_running = "not running", auto_tag = "[auto]", car_tag = "[car]", foot_tag = "[on foot]",
         no_source = "no source", idle = "idle",
         menu_station = "Station", menu_source = "Source", menu_volume = "Volume", menu_now = "Now playing",
@@ -663,7 +663,7 @@ local TR: { [string]: { [string]: string } } = {
         hair_info_tip = "Tip", hair_info_tip_v = "Long or wavy hair, no hat.",
         hair_info_how = "Status", hair_info_how_v = "Experimental, off by default.",
         help_hdr_about = "About",
-        help_about = "VI Ultimate Radio", help_about_b = "by vzlslvt, v1.1.1. One station for any player on this PC.",
+        help_about = "VI Ultimate Radio", help_about_b = "by vzlslvt, v1.1.2. One station for any player on this PC.",
         help_hdr_sources = "Sources",
         help_browsers = "Browsers", help_browsers_b = "Browser playing SoundCloud, YouTube Music or VK.",
         help_local = "Local", help_local_b = "MP3/FLAC players with Windows media keys: WMP, AIMP, VLC...",
@@ -689,7 +689,7 @@ local TR: { [string]: { [string]: string } } = {
         title = "VI Ultimate Radio",
         tab_menu = "Меню", tab_settings = "Настройки", tab_bass = "Бас", tab_controls = "Управление", tab_help = "Справка", tab_sources = "Источники",
         ui_default = "По умолчанию", ui_higher = "Больше", ui_lower = "Меньше", ui_on = "Вкл", ui_off = "Выкл",
-        author = "Автор", by = "от vzlslvt  -  1.1.1", config_file = "Файл конфигурации", config_path = "plugins/vi_ultimate_radio.toml",
+        author = "Автор", by = "от vzlslvt  -  1.1.2", config_file = "Файл конфигурации", config_path = "plugins/vi_ultimate_radio.toml",
         not_selected = "не выбран", not_running = "не запущено", auto_tag = "[авто]", car_tag = "[в машине]", foot_tag = "[пешком]",
         no_source = "нет источника", idle = "ожидание",
         menu_station = "Станция", menu_source = "Источник", menu_volume = "Громкость", menu_now = "Сейчас играет",
@@ -830,7 +830,7 @@ local TR: { [string]: { [string]: string } } = {
         hair_info_tip = "Совет", hair_info_tip_v = "Длинные или волнистые волосы, без шапки.",
         hair_info_how = "Статус", hair_info_how_v = "Эксперимент, выключен по умолчанию.",
         help_hdr_about = "О моде",
-        help_about = "О моде", help_about_b = "VI Ultimate Radio от vzlslvt, 1.1.1. Одна станция для любого плеера на ПК.",
+        help_about = "О моде", help_about_b = "VI Ultimate Radio от vzlslvt, 1.1.2. Одна станция для любого плеера на ПК.",
         help_hdr_sources = "Источники",
         help_browsers = "Браузеры", help_browsers_b = "Браузер, где играет SoundCloud, YouTube Music или VK.",
         help_local = "Плееры", help_local_b = "Плееры MP3/FLAC с кнопками Windows: WMP, AIMP, VLC...",
@@ -2001,6 +2001,7 @@ deform_reset = function()
     deform_ctl.veh = nil
     deform_ctl.last_env = 0.0
     deform_ctl.wake_n = 0
+    deform_ctl.invalid_since = nil
 end
 
 local function deform_init_wake(veh: any)
@@ -2015,9 +2016,14 @@ local function update_deform(dt: number)
     end
     local veh = bass_shake.veh
     if not deform_valid_veh(veh) then
-        if deform_ctl.active or deform_ctl.veh ~= nil then deform_reset() end
+        -- Debounce: a single transient handle-check miss must not release and re-arm the hook.
+        if deform_ctl.invalid_since == nil then deform_ctl.invalid_since = hair_ctl.clock end
+        if hair_ctl.clock - deform_ctl.invalid_since >= 0.5 then
+            if deform_ctl.active or deform_ctl.veh ~= nil then deform_reset() end
+        end
         return
     end
+    deform_ctl.invalid_since = nil
     if deform_ctl.veh ~= veh then
         if deform_ctl.active or deform_ctl.veh ~= nil then deform_reset() end
         deform_ctl.veh = veh
@@ -2056,7 +2062,9 @@ local function update_deform(dt: number)
                 kick = string.format("%.3f", kick), click = string.format("%.3f", click), beat = string.format("%.3f", beat),
                 punch = string.format("%.3f", punch), str = string.format("%.3f", strength) })
         end
-    elseif deform_ctl.active and hair_ctl.clock - deform_ctl.quiet_since >= 0.30 then
+    elseif deform_ctl.active and hair_ctl.clock - deform_ctl.quiet_since >= 5.0 then
+        -- Short bass gaps are handled by the hook's own 0.15 s timeout (it decays and restores
+        -- smoothly); only a long silence sends on=false, so brief dips no longer re-arm the hook.
         deform_reset()
     end
     if type(vise.log) == "function" and hair_ctl.clock - deform_ctl.dbg_t >= 2.0 then

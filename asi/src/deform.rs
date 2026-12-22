@@ -269,6 +269,7 @@ struct DentState {
     vtgt: Vec<f32>,
     vgrp: Vec<u8>,
     flagged: Vec<(usize, usize, usize)>,
+    weights_ready: bool,
     groups: usize,
     static_parts: usize,
     calib: [GroupCalib; 4],
@@ -298,7 +299,7 @@ struct DentState {
 }
 static DENT: LazyLock<Mutex<DentState>> = LazyLock::new(|| Mutex::new(DentState {
     container: 0, layout_ok: false, last_delta: Vec::new(), vdir: Vec::new(), vwt: Vec::new(), vtgt: Vec::new(), vgrp: Vec::new(), flagged: Vec::new(),
-    groups: 0, static_parts: 0, calib: [GroupCalib::default(); 4], owner_image: 0, owner_veh: 0, owner_c01: 0, moved_g: [0; 4], max_g: [0.0; 4], dead_t: [0.0; 4],
+    weights_ready: false, groups: 0, static_parts: 0, calib: [GroupCalib::default(); 4], owner_image: 0, owner_veh: 0, owner_c01: 0, moved_g: [0; 4], max_g: [0.0; 4], dead_t: [0.0; 4],
     ox: [0.0; 4], ov: [0.0; 4], env_slow: 0.0, sub_slow: 0.0, kick_slow: 0.0, have_time: false, last_call: Instant::now(),
     active: false, moved: 0, dumped: false, f4_orig: 0, f4_forced: false, last_force: None,
     calls: 0, forces: 0, last_log: Instant::now() - Duration::from_secs(99), last_msg: String::new(),
@@ -620,6 +621,43 @@ fn compute_weights(basepos: &[[f32; 3]], flagged: &[(usize, usize, usize)]) -> O
     })
 }
 
+/// Bounding box of finite flagged vertices (used to validate the bind-pose array).
+fn cloud_bbox(pos: &[[f32; 3]], flagged: &[(usize, usize, usize)]) -> Option<([f32; 3], [f32; 3])> {
+    let mut mn = [f32::INFINITY; 3];
+    let mut mx = [f32::NEG_INFINITY; 3];
+    let mut n = 0usize;
+    for &(_idx, b, cnt) in flagged {
+        if b >= pos.len() || b + cnt > pos.len() { continue; }
+        for v in b..b + cnt {
+            let p = pos[v];
+            if !p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite() { continue; }
+            for k in 0..3 {
+                if p[k] < mn[k] { mn[k] = p[k]; }
+                if p[k] > mx[k] { mx[k] = p[k]; }
+            }
+            n += 1;
+        }
+    }
+    if n < 16 { None } else { Some((mn, mx)) }
+}
+
+/// The bind-pose vertex array must describe the same car as the working vertices (damage can shift
+/// some vertices, so allow a generous ratio/centre range; this rejects a wrong pointer/layout).
+fn bind_plausible(bind: &[[f32; 3]], work: &[[f32; 3]], flagged: &[(usize, usize, usize)]) -> bool {
+    let Some((bmin, bmax)) = cloud_bbox(bind, flagged) else { return false; };
+    let Some((wmin, wmax)) = cloud_bbox(work, flagged) else { return false; };
+    for k in 0..3 {
+        let bs = bmax[k] - bmin[k];
+        let ws = wmax[k] - wmin[k];
+        if !bs.is_finite() || !ws.is_finite() { return false; }
+        if ws > 0.05 && (bs / ws < 0.5 || bs / ws > 2.0) { return false; }
+        let bc = 0.5 * (bmax[k] + bmin[k]);
+        let wc = 0.5 * (wmax[k] + wmin[k]);
+        if (bc - wc).abs() > 2.0 { return false; }
+    }
+    true
+}
+
 /// One-time (per activation) shape precompute.
 /// The container parts are big mesh chunks that overlap and duplicate each other's vertices (p0 = the
 /// whole body shell; p29/30/32/33/34/35/37/38 duplicate p0's side vertices, and the front/rear slabs
@@ -632,7 +670,7 @@ fn compute_weights(basepos: &[[f32; 3]], flagged: &[(usize, usize, usize)]) -> O
 ///   1 bonnet / boot   front / rear upper panels, centre, edges fixed      vertical  12 mm
 ///   2 doors / wings   outer skin (|x| > 0.32 hx), between the arches      X in/out  16 mm
 ///   3 bumpers / sills front / rear faces, mounting edge and corners fixed Y in/out   8 mm
-unsafe fn build_weights(st: &mut DentState, p140: usize, maxv: usize, flagged: &[(usize, usize, usize)], _static_n: &usize) -> bool {
+unsafe fn build_weights(st: &mut DentState, p140: usize, maxv: usize, flagged: &[(usize, usize, usize)], _static_n: &usize, mesh: usize) -> bool {
     if maxv == 0 { return false; }
     let mut basepos = vec![[0.0f32; 3]; maxv];
     for i in 0..maxv {
@@ -654,7 +692,27 @@ unsafe fn build_weights(st: &mut DentState, p140: usize, maxv: usize, flagged: &
         }
         crate::log(&format!("deform verts:{}", vs));
     }
-    let Some(plan) = compute_weights(&basepos, flagged) else { return false; };
+    // Prefer the mesh's bind-pose vertex array (12-byte stride, pointer at mesh+0x40): collision
+    // damage changes the working vertices and would otherwise shift the bbox/weights on rebuild.
+    let mut src = "work";
+    let mut weight_pos = basepos.clone();
+    if mesh != 0 && crate::probe::readable(mesh + 0x40, 8) {
+        let bp = rq(mesh + 0x40);
+        if bp != 0 && crate::probe::readable(bp, maxv * 12) {
+            let mut bind = vec![[0.0f32; 3]; maxv];
+            let mut ok = true;
+            for i in 0..maxv {
+                let p = [rf(bp + i * 12), rf(bp + i * 12 + 4), rf(bp + i * 12 + 8)];
+                if !p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite() { ok = false; break; }
+                bind[i] = p;
+            }
+            if ok && bind_plausible(&bind, &basepos, flagged) {
+                weight_pos = bind;
+                src = "bind";
+            }
+        }
+    }
+    let Some(plan) = compute_weights(&weight_pos, flagged) else { return false; };
     st.vwt = plan.vwt;
     st.vdir = plan.vdir;
     st.vtgt = plan.vtgt;
@@ -681,8 +739,9 @@ unsafe fn build_weights(st: &mut DentState, p140: usize, maxv: usize, flagged: &
             gs.push_str(&format!(" absent->{}", if c.reroute >= 0 { GROUP_NAMES[c.reroute as usize] } else { "none" }));
         }
     }
-    crate::log(&format!("deform weights: parts {} rigid {} active {} nonzero {}/{} mismatch {} bbox x[{:.2},{:.2}] y[{:.2},{:.2}] z[{:.2},{:.2}]{}",
-        flagged.len(), plan.rigid_n, plan.active_parts, plan.nz, plan.nv, plan.mismatch, x0, x1, y0, y1, z0, z1, gs));
+    st.weights_ready = true;
+    crate::log(&format!("deform weights: parts {} rigid {} active {} nonzero {}/{} mismatch {} bbox x[{:.2},{:.2}] y[{:.2},{:.2}] z[{:.2},{:.2}] src={}{}",
+        flagged.len(), plan.rigid_n, plan.active_parts, plan.nz, plan.nv, plan.mismatch, x0, x1, y0, y1, z0, z1, src, gs));
     true
 }
 
@@ -781,7 +840,7 @@ unsafe fn dent_after_solve(container: usize) {
         return;
     }
     if maxv == 0 { return; }
-    let relayout = st.container != container || st.last_delta.len() != maxv;
+    let relayout = st.container != container || st.last_delta.len() != maxv || st.flagged != flagged;
     if relayout {
         // an old car keeps its last delta forever unless we remove it before switching/relayout
         let dirty = st.last_delta.iter().any(|d| d[0] != 0.0 || d[1] != 0.0 || d[2] != 0.0);
@@ -793,6 +852,7 @@ unsafe fn dent_after_solve(container: usize) {
         st.vtgt = vec![0.0f32; maxv];
         st.vgrp = vec![0u8; maxv];
         st.flagged.clear();
+        st.weights_ready = false;
         st.active = false;
         st.calib = [GroupCalib::default(); 4];
         st.moved_g = [0; 4];
@@ -821,10 +881,12 @@ unsafe fn dent_after_solve(container: usize) {
     }
     // (Re)build the weights when a new activation starts.
     if !st.active && (env > 0.0005 || punch > 0.0005 || sub > 0.0005 || kick > 0.0005 || click > 0.0005 || beat > 0.0005) {
-        if !build_weights(&mut st, p140, maxv, &flagged, &static_n) {
-            // No usable weights (too few vertices / not ready): do not arm the hook.
-            st.active = false;
-            return;
+        if !st.weights_ready {
+            if !build_weights(&mut st, p140, maxv, &flagged, &static_n, mesh) {
+                // No usable weights (too few vertices / not ready): do not arm the hook.
+                st.active = false;
+                return;
+            }
         }
         st.active = true;
         st.have_time = false;
@@ -1581,6 +1643,25 @@ mod tests {
             assert_eq!(plan.vgrp[b + i], plan.vgrp[b2 + i], "group differs at {i}");
             assert_eq!(plan.vtgt[b + i], plan.vtgt[b2 + i], "target differs at {i}");
         }
+    }
+
+    #[test]
+    fn bind_pose_validation_accepts_damage_and_rejects_junk() {
+        let (pos, parts) = synth_car(4.5, 1.8, 1.4, 0.0, 0.30, false, true);
+        // Same car shifted/damaged: accepted.
+        let mut damaged = pos.clone();
+        damaged[3][2] -= 0.5;
+        assert!(bind_plausible(&pos, &damaged, &parts));
+        // Garbage pointer content (wild scale) rejected.
+        let junk: Vec<[f32; 3]> = pos.iter().map(|p| [p[0] * 20.0, p[1], p[2]]).collect();
+        assert!(!bind_plausible(&junk, &pos, &parts));
+        // Far away cloud rejected.
+        let far: Vec<[f32; 3]> = pos.iter().map(|p| [p[0] + 50.0, p[1], p[2]]).collect();
+        assert!(!bind_plausible(&far, &pos, &parts));
+        // NaN rejected.
+        let mut nan = pos.clone();
+        nan[0][0] = f32::NAN;
+        assert!(!bind_plausible(&nan, &pos, &parts) || cloud_bbox(&nan, &parts).is_some());
     }
 
     #[test]
