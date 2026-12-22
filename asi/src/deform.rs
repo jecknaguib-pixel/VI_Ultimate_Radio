@@ -29,7 +29,6 @@ use std::time::{Duration, Instant};
 
 const FN_C01_GET: usize = 0x04DB7A10;
 const FN_RESOLVE: usize = 0x04E25990;
-const FN_APPLY_SCALE: usize = 0x57272B0; // (C01, f32) -> deformScale + weight base
 const FN_APPLY_VERTS: usize = 0x490AE0;  // (container, rdx, r8, r9) -> transform [container+0x140]
 const FN_G15_GET: usize = 0x05049640;
 
@@ -219,19 +218,46 @@ static ENV_BITS: AtomicU32 = AtomicU32::new(0);
 static TARGET_CONT: AtomicUsize = AtomicUsize::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
-struct PartGeom {
-    base: usize,
-    cnt: usize,
-    n: [f32; 3],
-    u: [f32; 3],
-    v: [f32; 3],
-    umin: f32,
-    umax: f32,
-    vmin: f32,
-    vmax: f32,
-    top: bool,
-    rigid: bool,
-    compliance: f32,
+/// Peak panel travel at 100% (m): roof, bonnet/boot, doors/wings, bumpers.
+const GROUP_TARGET: [f32; 4] = [0.020, 0.012, 0.016, 0.008];
+const GROUP_NAMES: [&str; 4] = ["roof", "bon/tb", "side", "bumper"];
+/// Auto-calibration limits (one-time per car layout in compute_weights).
+const MAX_GAIN: f32 = 2.5;
+const WEAK_PEAK: f32 = 0.35;
+const MIN_STRONG: u32 = 4;
+const ABSENT_PEAK: f32 = 0.25;
+/// When a group is missing on a car, its drive goes to the first present group in this order.
+const REROUTE_PREF: [[usize; 2]; 4] = [[1, 2], [2, 0], [1, 3], [2, 1]];
+
+#[derive(Clone, Copy)]
+struct GroupCalib {
+    n: u32,          // vertices with weight > 0.05
+    strong: u32,     // vertices with weight > 0.30
+    peak_w: f32,     // strongest weight after gain (1.0 = full target)
+    gain: f32,       // auto-gain applied (1.0 = unchanged)
+    peak_mm: f32,    // peak_w * target mm at 100%
+    fallback: u32,   // vertices added by the geometric fallback
+    absent: bool,    // no usable vertices for this group on this car
+    reroute: i8,     // group index that receives this group's drive, or -1
+}
+impl Default for GroupCalib {
+    fn default() -> Self {
+        GroupCalib { n: 0, strong: 0, peak_w: 0.0, gain: 1.0, peak_mm: 0.0, fallback: 0, absent: false, reroute: -1 }
+    }
+}
+
+struct WeightPlan {
+    vwt: Vec<f32>,
+    vdir: Vec<[f32; 3]>,
+    vtgt: Vec<f32>,
+    vgrp: Vec<u8>,
+    nz: usize,
+    active_parts: usize,
+    rigid_n: usize,
+    mismatch: usize,
+    nv: usize,
+    bbox: [f32; 6],
+    calib: [GroupCalib; 4],
 }
 
 struct DentState {
@@ -245,6 +271,13 @@ struct DentState {
     flagged: Vec<(usize, usize, usize)>,
     groups: usize,
     static_parts: usize,
+    calib: [GroupCalib; 4],
+    owner_image: usize,
+    owner_veh: usize,
+    owner_c01: usize,
+    moved_g: [u32; 4],
+    max_g: [f32; 4],
+    dead_t: [f32; 4],
     ox: [f32; 4],
     ov: [f32; 4],
     env_slow: f32,
@@ -265,14 +298,15 @@ struct DentState {
 }
 static DENT: LazyLock<Mutex<DentState>> = LazyLock::new(|| Mutex::new(DentState {
     container: 0, layout_ok: false, last_delta: Vec::new(), vdir: Vec::new(), vwt: Vec::new(), vtgt: Vec::new(), vgrp: Vec::new(), flagged: Vec::new(),
-    groups: 0, static_parts: 0, ox: [0.0; 4], ov: [0.0; 4], env_slow: 0.0, sub_slow: 0.0, kick_slow: 0.0, have_time: false, last_call: Instant::now(),
+    groups: 0, static_parts: 0, calib: [GroupCalib::default(); 4], owner_image: 0, owner_veh: 0, owner_c01: 0, moved_g: [0; 4], max_g: [0.0; 4], dead_t: [0.0; 4],
+    ox: [0.0; 4], ov: [0.0; 4], env_slow: 0.0, sub_slow: 0.0, kick_slow: 0.0, have_time: false, last_call: Instant::now(),
     active: false, moved: 0, dumped: false, f4_orig: 0, f4_forced: false, last_force: None,
     calls: 0, forces: 0, last_log: Instant::now() - Duration::from_secs(99), last_msg: String::new(),
 }));
 /// Minimum interval between forced dirty-mask/upload passes ([container+0xF4]=1). The game's
 /// render-side container update (vtable+0x18) is expensive, so the deformed vertex array is
 /// published at this rate instead of on every solver call (20 Hz still looks smooth).
-static UPLOAD_MS: AtomicU64 = AtomicU64::new(120);
+static UPLOAD_MS: AtomicU64 = AtomicU64::new(40);
 // timing diagnostics (per-second averages in the log): the game's solver call (0x490AE0), our work inside
 // the hook, and our op_cmd handler (20 Hz events from Lua)
 static HOOK_ORIG_NS: AtomicU64 = AtomicU64::new(0);
@@ -301,51 +335,289 @@ unsafe fn write_v3(p: usize, v: [f32; 3]) {
 
 #[inline]
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
-    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    let d = e1 - e0;
+    if d.abs() < 1e-9 {
+        return if x >= e1 { 1.0 } else { 0.0 };
+    }
+    let t = ((x - e0) / d).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
 #[inline]
-fn point_aabb_dist(p: [f32; 3], mn: [f32; 3], mx: [f32; 3]) -> f32 {
-    let mut d2 = 0.0f32;
-    for k in 0..3 {
-        let d = if p[k] < mn[k] { mn[k] - p[k] } else if p[k] > mx[k] { p[k] - mx[k] } else { 0.0 };
-        d2 += d * d;
-    }
-    d2.sqrt()
+fn up_dir(x: f32, y: f32) -> [f32; 3] {
+    let d = [-x * 0.06, y, 1.0];
+    let dl = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);
+    [d[0] / dl, d[1] / dl, d[2] / dl]
 }
 
-/// Eigenvector of the smallest eigenvalue of a symmetric 3x3 matrix (Jacobi rotations).
-fn min_eigvec(mut a: [[f32; 3]; 3]) -> [f32; 3] {
-    let mut v = [[1.0f32, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    for _ in 0..24 {
-        let (mut p, mut q, mut mx) = (0usize, 1usize, 0.0f32);
-        for i in 0..3 {
-            for j in (i + 1)..3 {
-                if a[i][j].abs() > mx { mx = a[i][j].abs(); p = i; q = j; }
-            }
+fn fallback_dir(p: [f32; 3], g: usize, cx: f32, cy: f32, hx: f32, hy: f32) -> [f32; 3] {
+    let nx = (p[0] - cx) / hx;
+    let ny = (p[1] - cy) / hy;
+    match g {
+        0 => up_dir(p[0], -0.12),
+        1 => up_dir(p[0], -0.10),
+        2 => [if nx >= 0.0 { 1.0 } else { -1.0 }, 0.0, 0.0],
+        _ => [0.0, if ny >= 0.0 { 1.0 } else { -1.0 }, 0.0],
+    }
+}
+
+/// Geometric fallback weight, used only when a group is weak or missing after the main windows.
+/// Quantile z anchors adapt to the car's height; the weight is a pure function of the position.
+fn fallback_weight(p: [f32; 3], g: usize, cx: f32, cy: f32, hx: f32, hy: f32, zq: &[f32; 8]) -> f32 {
+    let nx = (p[0] - cx) / hx;
+    let ny = (p[1] - cy) / hy;
+    let z = p[2];
+    let (z05, z20, z50, z80, z95, z98) = (zq[0], zq[1], zq[2], zq[5], zq[6], zq[7]);
+    match g {
+        0 => smoothstep(z80, z98, z) * (1.0 - smoothstep(0.50, 0.80, nx.abs())) * (1.0 - smoothstep(0.55, 0.85, ny.abs())),
+        1 => {
+            let fr = smoothstep(0.35, 0.55, ny) * (1.0 - smoothstep(0.85, 1.0, ny));
+            let rr = smoothstep(-0.35, -0.55, ny) * (1.0 - smoothstep(-0.85, -1.0, ny));
+            fr.max(rr) * (1.0 - smoothstep(0.50, 0.80, nx.abs())) * smoothstep(z50, z80, z) * (1.0 - smoothstep(z95, z98, z))
         }
-        if mx < 1e-12 { break; }
-        let theta = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
-        let t = if theta >= 0.0 { 1.0 / (theta + (theta * theta + 1.0).sqrt()) } else { -1.0 / (-theta + (theta * theta + 1.0).sqrt()) };
-        let c = 1.0 / (t * t + 1.0).sqrt();
-        let s = t * c;
-        for k in 0..3 {
-            let akp = a[k][p]; let akq = a[k][q];
-            a[k][p] = c * akp - s * akq; a[k][q] = s * akp + c * akq;
-        }
-        for k in 0..3 {
-            let apk = a[p][k]; let aqk = a[q][k];
-            a[p][k] = c * apk - s * aqk; a[q][k] = s * apk + c * aqk;
-        }
-        for k in 0..3 {
-            let vkp = v[k][p]; let vkq = v[k][q];
-            v[k][p] = c * vkp - s * vkq; v[k][q] = s * vkp + c * vkq;
+        2 => smoothstep(0.55, 0.85, nx.abs()) * (1.0 - smoothstep(0.65, 0.92, ny.abs())) * smoothstep(z05, z20, z) * (1.0 - smoothstep(z80, z95, z)),
+        _ => {
+            let fr = smoothstep(0.55, 0.80, ny);
+            let rr = smoothstep(-0.55, -0.80, ny);
+            fr.max(rr) * (1.0 - smoothstep(0.55, 0.88, nx.abs())) * (1.0 - smoothstep(z20, z50, z))
         }
     }
-    let mut best = 0usize;
-    for i in 1..3 { if a[i][i] < a[best][best] { best = i; } }
-    [v[0][best], v[1][best], v[2][best]]
+}
+
+fn apply_reroute(drive: &mut [f32; 4], calib: &[GroupCalib; 4]) {
+    let mut add = [0.0f32; 4];
+    let mut zero = [false; 4];
+    for g in 0..4 {
+        if !calib[g].absent { continue; }
+        // Follow a chain of absent groups (runtime reroute can mark a target absent later)
+        // until a present group is reached; guard against cycles.
+        let mut r = calib[g].reroute;
+        let mut hops = 0;
+        while r >= 0 && (r as usize) < 4 && calib[r as usize].absent && hops < 4 {
+            r = calib[r as usize].reroute;
+            hops += 1;
+        }
+        if r >= 0 && (r as usize) < 4 && r as usize != g && !calib[r as usize].absent {
+            add[r as usize] += drive[g] * 0.75;
+        }
+        zero[g] = true;
+    }
+    for g in 0..4 {
+        if zero[g] { drive[g] = 0.0; }
+        drive[g] += add[g];
+    }
+}
+
+/// Runtime dead-group detector (pure, unit-tested): counts how long a group that should move
+/// (strength > 0 and calibrated weights present) moves nothing while driven. Zero strength must
+/// never mark groups dead (the Deform % slider at 0 would otherwise kill them until silence).
+fn dead_group_step(dead_t: &mut f32, drive: f32, moved: u32, strk: f32, peak_w: f32, absent: bool, dt: f32) -> bool {
+    if absent || strk <= 0.05 || peak_w <= 0.05 || drive <= 0.15 || moved > 0 {
+        *dead_t = 0.0;
+        return false;
+    }
+    *dead_t += dt;
+    *dead_t > 2.0
+}
+
+fn group_stats(vwt: &[f32], vgrp: &[u8]) -> [(u32, u32, f32); 4] {
+    let mut st = [(0u32, 0u32, 0f32); 4];
+    for (i, &w) in vwt.iter().enumerate() {
+        if w > 1e-4 {
+            let g = vgrp[i] as usize;
+            if g < 4 {
+                if w > 0.05 { st[g].0 += 1; }
+                if w > 0.30 { st[g].1 += 1; }
+                if w > st[g].2 { st[g].2 = w; }
+            }
+        }
+    }
+    st
+}
+
+/// Pure per-car weight + calibration computation (no game memory; unit-tested).
+/// The main windows are the proven car-space profiles; if a car's shape leaves a group weak or
+/// empty, a geometric fallback fills it, a per-group gain brings the strongest vertex to the full
+/// target amplitude (capped), and an absent group reroutes its drive to a present neighbour.
+fn compute_weights(basepos: &[[f32; 3]], flagged: &[(usize, usize, usize)]) -> Option<WeightPlan> {
+    let maxv = basepos.len();
+    if maxv == 0 { return None; }
+    let mut xs: Vec<f32> = Vec::new();
+    let mut ys: Vec<f32> = Vec::new();
+    let mut zs: Vec<f32> = Vec::new();
+    for &(_idx, b, n) in flagged {
+        if b >= maxv || b + n > maxv { continue; }
+        for v in b..b + n {
+            let p = basepos[v];
+            if p[0].is_finite() && p[1].is_finite() && p[2].is_finite() { xs.push(p[0]); ys.push(p[1]); zs.push(p[2]); }
+        }
+    }
+    let nv = xs.len();
+    if nv < 16 { return None; }
+    xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    ys.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    zs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let q = |v: &[f32], f: f32| -> f32 { let i = ((v.len() - 1) as f32 * f).round() as usize; v[i.min(v.len() - 1)] };
+    let zmin = q(&zs, 0.02);
+    let zmax = q(&zs, 0.98);
+    let cx = 0.5 * (q(&xs, 0.02) + q(&xs, 0.98));
+    let cy = 0.5 * (q(&ys, 0.02) + q(&ys, 0.98));
+    let hx = (0.5 * (q(&xs, 0.98) - q(&xs, 0.02))).max(0.1);
+    let hy = (0.5 * (q(&ys, 0.98) - q(&ys, 0.02))).max(0.1);
+    let lz = (zmax - zmin).max(0.05);
+    let zq: [f32; 8] = [q(&zs, 0.05), q(&zs, 0.20), q(&zs, 0.50), q(&zs, 0.55), q(&zs, 0.80), q(&zs, 0.88), q(&zs, 0.95), q(&zs, 0.98)];
+
+    let mut vwt = vec![0.0f32; maxv];
+    let mut vdir = vec![[0.0f32; 3]; maxv];
+    let mut vtgt = vec![0.0f32; maxv];
+    let mut vgrp = vec![0u8; maxv];
+    let mut rigid_n = 0usize;
+    let mut seen: std::collections::HashMap<(i32, i32, i32), (f32, [f32; 3], f32, u8)> = std::collections::HashMap::new();
+    let mut mismatch = 0usize;
+    for &(_idx, b, n) in flagged {
+        if n < 12 { rigid_n += 1; continue; }
+        if b >= maxv || b + n > maxv { continue; }
+        for v in b..b + n {
+            let p = basepos[v];
+            if !p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite() { continue; }
+            let nx = (p[0] - cx) / hx;
+            let ny = (p[1] - cy) / hy;
+            let hz = (p[2] - zmin) / lz;
+            let mut bw = 0.0f32;
+            let mut bd = [0.0f32; 3];
+            let mut bt = 0.0f32;
+            let mut bg = 0u8;
+            // roof: middle of the roof, centre width, upper shell (slow heavy flex)
+            let w_roof = smoothstep(-0.64, -0.45, ny) * (1.0 - smoothstep(0.02, 0.20, ny))
+                * (1.0 - smoothstep(0.45, 0.70, nx.abs())) * smoothstep(0.45, 0.70, hz);
+            if w_roof > bw { bw = w_roof; bd = up_dir(p[0], -0.12); bt = GROUP_TARGET[0]; bg = 0; }
+            // bonnet: front upper panel (medium)
+            let w_bon = smoothstep(0.34, 0.48, ny) * (1.0 - smoothstep(0.90, 1.02, ny))
+                * (1.0 - smoothstep(0.55, 0.80, nx.abs())) * smoothstep(0.45, 0.65, hz);
+            if w_bon > bw { bw = w_bon; bd = up_dir(p[0], -0.10); bt = GROUP_TARGET[1]; bg = 1; }
+            // boot: rear upper panel, edges at the rear glass and the trunk sill fixed (medium)
+            let w_boot = smoothstep(-1.05, -0.88, ny) * (1.0 - smoothstep(-0.62, -0.50, ny))
+                * (1.0 - smoothstep(0.45, 0.62, nx.abs()))
+                * smoothstep(-0.18, 0.10, p[2]) * (1.0 - smoothstep(0.55, 0.72, p[2]));
+            if w_boot > bw { bw = w_boot; bd = up_dir(p[0], -0.10); bt = GROUP_TARGET[1]; bg = 1; }
+            // sides: doors / wings / skirts, outer skin only (inner structure |x| ~ 0.35 hx stays)
+            let w_side = smoothstep(0.32, 0.75, nx.abs())
+                * (1.0 - smoothstep(1.20, 1.60, (p[1] - cy).abs()))
+                * smoothstep(0.0, 0.18, hz) * (1.0 - smoothstep(0.82, 1.0, hz));
+            if w_side > bw { bw = w_side; bd = [if nx >= 0.0 { 1.0 } else { -1.0 }, 0.0, 0.0]; bt = GROUP_TARGET[2]; bg = 2; }
+            // bumpers: front / rear faces, mounting edge and corners fixed (fast)
+            let fy_b = if ny > 0.60 { smoothstep(0.72, 0.95, ny) } else if ny < -0.60 { smoothstep(-0.72, -0.95, ny) } else { 0.0 };
+            let w_bump = fy_b * (1.0 - smoothstep(0.55, 0.92, nx.abs())) * (1.0 - smoothstep(0.0, 0.09, p[2]));
+            if w_bump > bw { bw = w_bump; bd = [0.0, if ny >= 0.0 { 1.0 } else { -1.0 }, 0.0]; bt = GROUP_TARGET[3]; bg = 3; }
+            if bw > 1e-4 {
+                vwt[v] = bw;
+                vdir[v] = bd;
+                vtgt[v] = bt;
+                vgrp[v] = bg;
+            }
+            let key = ((p[0] * 100.0).round() as i32, (p[1] * 100.0).round() as i32, (p[2] * 100.0).round() as i32);
+            match seen.get(&key) {
+                None => { seen.insert(key, (bw, bd, bt, bg)); }
+                Some(&(w0, d0, t0, g0)) => {
+                    if (bw - w0).abs() > 0.02 || (bd[0] - d0[0]).abs() + (bd[1] - d0[1]).abs() + (bd[2] - d0[2]).abs() > 0.02 || (bt - t0).abs() > 0.001 || bg != g0 {
+                        mismatch += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut st = group_stats(&vwt, &vgrp);
+    let mut fallback_n = [0u32; 4];
+    let weak: [bool; 4] = [0, 1, 2, 3].map(|g| st[g].2 < WEAK_PEAK || st[g].1 < MIN_STRONG);
+    if weak.iter().any(|&w| w) {
+        // Best fallback group per free vertex (no order bias between groups); the weight is a
+        // pure function of the position, so duplicated vertices pick the same group.
+        let mut best = vec![(0.0f32, 0u8); maxv];
+        for &(_idx, b, n) in flagged {
+            if n < 12 || b >= maxv || b + n > maxv { continue; }
+            for v in b..b + n {
+                if vwt[v] > 1e-4 { continue; }
+                let p = basepos[v];
+                if !p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite() { continue; }
+                for g in 0..4 {
+                    if !weak[g] { continue; }
+                    let fw = fallback_weight(p, g, cx, cy, hx, hy, &zq);
+                    if fw > best[v].0 { best[v] = (fw, g as u8); }
+                }
+            }
+        }
+        for v in 0..maxv {
+            let (fw, g) = best[v];
+            if fw > 0.02 && vwt[v] <= 1e-4 && (g as usize) < 4 {
+                let p = basepos[v];
+                let g = g as usize;
+                vwt[v] = fw;
+                vgrp[v] = g as u8;
+                vtgt[v] = GROUP_TARGET[g];
+                vdir[v] = fallback_dir(p, g, cx, cy, hx, hy);
+                fallback_n[g] += 1;
+            }
+        }
+        st = group_stats(&vwt, &vgrp);
+    }
+
+    let mut gain = [1.0f32; 4];
+    for g in 0..4 {
+        let pk = st[g].2;
+        if pk > 0.02 && pk < 0.95 {
+            let gn = (1.0 / pk).min(MAX_GAIN);
+            if gn > 1.0001 {
+                for v in 0..maxv {
+                    if vgrp[v] as usize == g && vwt[v] > 1e-4 {
+                        vwt[v] = (vwt[v] * gn).min(1.0);
+                    }
+                }
+                gain[g] = gn;
+            }
+        }
+    }
+    st = group_stats(&vwt, &vgrp);
+
+    let mut calib = [GroupCalib::default(); 4];
+    for g in 0..4 {
+        let absent = st[g].0 == 0 || st[g].2 < ABSENT_PEAK;
+        calib[g] = GroupCalib {
+            n: st[g].0,
+            strong: st[g].1,
+            peak_w: st[g].2,
+            gain: gain[g],
+            peak_mm: st[g].2 * GROUP_TARGET[g] * 1000.0,
+            fallback: fallback_n[g],
+            absent,
+            reroute: -1,
+        };
+    }
+    for g in 0..4 {
+        if calib[g].absent {
+            let mut target = -1i8;
+            for &t in &REROUTE_PREF[g] {
+                if !calib[t].absent { target = t as i8; break; }
+            }
+            if target < 0 {
+                for t in 0..4 { if t != g && !calib[t].absent { target = t as i8; break; } }
+            }
+            calib[g].reroute = target;
+        }
+    }
+
+    let mut nz = 0usize;
+    for &w in &vwt { if w > 1e-4 { nz += 1; } }
+    let mut active_parts = 0usize;
+    for &(_idx, b, n) in flagged {
+        if n < 12 || b >= maxv || b + n > maxv { continue; }
+        if (b..b + n).any(|v| vwt[v] > 1e-4) { active_parts += 1; }
+    }
+    Some(WeightPlan {
+        vwt, vdir, vtgt, vgrp, nz, active_parts, rigid_n, mismatch, nv,
+        bbox: [cx - hx, cx + hx, cy - hy, cy + hy, zmin, zmax],
+        calib,
+    })
 }
 
 /// One-time (per activation) shape precompute.
@@ -360,36 +632,14 @@ fn min_eigvec(mut a: [[f32; 3]; 3]) -> [f32; 3] {
 ///   1 bonnet / boot   front / rear upper panels, centre, edges fixed      vertical  12 mm
 ///   2 doors / wings   outer skin (|x| > 0.32 hx), between the arches      X in/out  16 mm
 ///   3 bumpers / sills front / rear faces, mounting edge and corners fixed Y in/out   8 mm
-unsafe fn build_weights(st: &mut DentState, p140: usize, maxv: usize, flagged: &[(usize, usize, usize)], _statics: &[(usize, usize)]) {
-    if maxv == 0 { return; }
+unsafe fn build_weights(st: &mut DentState, p140: usize, maxv: usize, flagged: &[(usize, usize, usize)], _static_n: &usize) -> bool {
+    if maxv == 0 { return false; }
     let mut basepos = vec![[0.0f32; 3]; maxv];
     for i in 0..maxv {
         let cur = read_v3(p140 + i * 0x10);
         let d = st.last_delta[i];
         basepos[i] = [cur[0] - d[0], cur[1] - d[1], cur[2] - d[2]];
     }
-    let mut xs: Vec<f32> = Vec::new();
-    let mut ys: Vec<f32> = Vec::new();
-    let mut zs: Vec<f32> = Vec::new();
-    for &(_idx, b, n) in flagged {
-        for v in b..b + n {
-            let p = basepos[v];
-            if p[0].is_finite() && p[1].is_finite() && p[2].is_finite() { xs.push(p[0]); ys.push(p[1]); zs.push(p[2]); }
-        }
-    }
-    let nv = xs.len();
-    if nv < 16 { return; }
-    xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    ys.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    zs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let q = |v: &Vec<f32>, f: f32| -> f32 { let i = ((v.len() - 1) as f32 * f).round() as usize; v[i.min(v.len() - 1)] };
-    let zmin = q(&zs, 0.02);
-    let zmax = q(&zs, 0.98);
-    let cx = 0.5 * (q(&xs, 0.02) + q(&xs, 0.98));
-    let cy = 0.5 * (q(&ys, 0.02) + q(&ys, 0.98));
-    let hx = (0.5 * (q(&xs, 0.98) - q(&xs, 0.02))).max(0.1);
-    let hy = (0.5 * (q(&ys, 0.98) - q(&ys, 0.02))).max(0.1);
-    let lz = (zmax - zmin).max(0.05);
     static VERTS_CONT: AtomicUsize = AtomicUsize::new(0);
     if VERTS_CONT.load(Ordering::Relaxed) != st.container {
         VERTS_CONT.store(st.container, Ordering::Relaxed);
@@ -404,80 +654,36 @@ unsafe fn build_weights(st: &mut DentState, p140: usize, maxv: usize, flagged: &
         }
         crate::log(&format!("deform verts:{}", vs));
     }
-    st.vwt = vec![0.0f32; maxv];
-    st.vdir = vec![[0.0f32; 3]; maxv];
-    st.vtgt = vec![0.0f32; maxv];
-    st.vgrp = vec![0u8; maxv];
-    let mut nz = 0usize;
-    let mut active_parts = 0usize;
-    let mut rigid_n = 0usize;
-    let mut seen: std::collections::HashMap<(i32, i32, i32), (f32, [f32; 3], f32, u8)> = std::collections::HashMap::new();
-    let mut mismatch = 0usize;
-    let up = |x: f32, y: f32| -> [f32; 3] {
-        let d = [-x * 0.06, y, 1.0];
-        let dl = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);
-        [d[0] / dl, d[1] / dl, d[2] / dl]
-    };
-    for &(_idx, b, n) in flagged {
-        if n < 12 { rigid_n += 1; continue; }
-        let mut any = false;
-        for v in b..b + n {
-            let p = basepos[v];
-            if !p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite() { continue; }
-            let nx = (p[0] - cx) / hx;
-            let ny = (p[1] - cy) / hy;
-            let hz = (p[2] - zmin) / lz;
-            let mut bw = 0.0f32;
-            let mut bd = [0.0f32; 3];
-            let mut bt = 0.0f32;
-            let mut bg = 0u8;
-            // roof: middle of the roof, centre width, upper shell (slow heavy flex)
-            let w_roof = smoothstep(-0.64, -0.45, ny) * (1.0 - smoothstep(0.02, 0.20, ny))
-                * (1.0 - smoothstep(0.45, 0.70, nx.abs())) * smoothstep(0.45, 0.70, hz);
-            if w_roof > bw { bw = w_roof; bd = up(p[0], -0.12); bt = 0.020; bg = 0; }
-            // bonnet: front upper panel (medium)
-            let w_bon = smoothstep(0.34, 0.48, ny) * (1.0 - smoothstep(0.90, 1.02, ny))
-                * (1.0 - smoothstep(0.55, 0.80, nx.abs())) * smoothstep(0.45, 0.65, hz);
-            if w_bon > bw { bw = w_bon; bd = up(p[0], -0.10); bt = 0.012; bg = 1; }
-            // boot: rear upper panel, edges at the rear glass and the trunk sill fixed (medium)
-            let w_boot = smoothstep(-1.05, -0.88, ny) * (1.0 - smoothstep(-0.62, -0.50, ny))
-                * (1.0 - smoothstep(0.45, 0.62, nx.abs()))
-                * smoothstep(-0.18, 0.10, p[2]) * (1.0 - smoothstep(0.55, 0.72, p[2]));
-            if w_boot > bw { bw = w_boot; bd = up(p[0], -0.10); bt = 0.012; bg = 1; }
-            // sides: doors / wings / skirts, outer skin only (inner structure |x| ~ 0.35 hx stays)
-            let w_side = smoothstep(0.32, 0.75, nx.abs())
-                * (1.0 - smoothstep(1.20, 1.60, (p[1] - cy).abs()))
-                * smoothstep(0.0, 0.18, hz) * (1.0 - smoothstep(0.82, 1.0, hz));
-            if w_side > bw { bw = w_side; bd = [if nx >= 0.0 { 1.0 } else { -1.0 }, 0.0, 0.0]; bt = 0.016; bg = 2; }
-            // bumpers: front / rear faces, mounting edge and corners fixed (fast)
-            let fy_b = if ny > 0.60 { smoothstep(0.72, 0.95, ny) } else if ny < -0.60 { smoothstep(-0.72, -0.95, ny) } else { 0.0 };
-            let w_bump = fy_b * (1.0 - smoothstep(0.55, 0.92, nx.abs())) * (1.0 - smoothstep(0.0, 0.09, p[2]));
-            if w_bump > bw { bw = w_bump; bd = [0.0, if ny >= 0.0 { 1.0 } else { -1.0 }, 0.0]; bt = 0.008; bg = 3; }
-            if bw > 1e-4 {
-                st.vwt[v] = bw;
-                st.vdir[v] = bd;
-                st.vtgt[v] = bt;
-                st.vgrp[v] = bg;
-                nz += 1;
-                any = true;
-            }
-            let key = ((p[0] * 100.0).round() as i32, (p[1] * 100.0).round() as i32, (p[2] * 100.0).round() as i32);
-            match seen.get(&key) {
-                None => { seen.insert(key, (bw, bd, bt, bg)); }
-                Some(&(w0, d0, t0, g0)) => {
-                    if (bw - w0).abs() > 0.02 || (bd[0] - d0[0]).abs() + (bd[1] - d0[1]).abs() + (bd[2] - d0[2]).abs() > 0.02 || (bt - t0).abs() > 0.001 || bg != g0 {
-                        mismatch += 1;
-                    }
-                }
-            }
-        }
-        if any { active_parts += 1; }
-    }
+    let Some(plan) = compute_weights(&basepos, flagged) else { return false; };
+    st.vwt = plan.vwt;
+    st.vdir = plan.vdir;
+    st.vtgt = plan.vtgt;
+    st.vgrp = plan.vgrp;
     st.flagged = flagged.to_vec();
-    st.groups = active_parts;
-    st.static_parts = rigid_n;
-    crate::log(&format!("deform weights: parts {} rigid {} active {} nonzero {}/{} mismatch {} bbox x[{:.2},{:.2}] y[{:.2},{:.2}] z[{:.2},{:.2}]",
-        flagged.len(), rigid_n, active_parts, nz, nv, mismatch, cx - hx, cx + hx, cy - hy, cy + hy, zmin, zmax));
+    st.groups = plan.active_parts;
+    st.static_parts = plan.rigid_n;
+    st.calib = plan.calib;
+    if let Ok(g) = STATE.lock() {
+        st.owner_image = g.image;
+        st.owner_veh = g.veh;
+        st.owner_c01 = g.c01;
+    }
+    st.moved_g = [0; 4];
+    st.max_g = [0.0; 4];
+    st.dead_t = [0.0; 4];
+    let [x0, x1, y0, y1, z0, z1] = plan.bbox;
+    let mut gs = String::new();
+    for g in 0..4 {
+        let c = plan.calib[g];
+        gs.push_str(&format!(" | {} n={} strong={} max={:.2} gain={:.2} peak={:.1}mm", GROUP_NAMES[g], c.n, c.strong, c.peak_w, c.gain, c.peak_mm));
+        if c.fallback > 0 { gs.push_str(&format!(" fb={}", c.fallback)); }
+        if c.absent {
+            gs.push_str(&format!(" absent->{}", if c.reroute >= 0 { GROUP_NAMES[c.reroute as usize] } else { "none" }));
+        }
+    }
+    crate::log(&format!("deform weights: parts {} rigid {} active {} nonzero {}/{} mismatch {} bbox x[{:.2},{:.2}] y[{:.2},{:.2}] z[{:.2},{:.2}]{}",
+        flagged.len(), plan.rigid_n, plan.active_parts, plan.nz, plan.nv, plan.mismatch, x0, x1, y0, y1, z0, z1, gs));
+    true
 }
 
 /// Removes our per-vertex delta from the container's working array (+0x140). Called when the target
@@ -485,9 +691,12 @@ unsafe fn build_weights(st: &mut DentState, p140: usize, maxv: usize, flagged: &
 /// stripped twice).
 unsafe fn strip_delta(st: &mut DentState) {
     let cont = st.container;
-    if cont != 0 && st.layout_ok && !st.last_delta.is_empty() && crate::probe::readable(cont, OFF_CONT_VERT_DONE + 8) {
+    // Only touch the old container while it still belongs to the same vehicle: a freed container
+    // address may have been reused by another allocation.
+    let owner_ok = if st.owner_image != 0 && st.owner_c01 != 0 { still_same_c01(st.owner_image, st.owner_c01) } else { true };
+    if cont != 0 && owner_ok && st.layout_ok && !st.last_delta.is_empty() && crate::probe::readable(cont, OFF_CONT_VERT_DONE + 8) {
         let p140 = rq(cont + OFF_CONT_VERT_WORK);
-        if p140 != 0 {
+        if p140 != 0 && crate::probe::readable(p140, st.last_delta.len() * 0x10) {
             for (v, d) in st.last_delta.iter_mut().enumerate() {
                 if d[0] != 0.0 || d[1] != 0.0 || d[2] != 0.0 {
                     let p = p140 + v * 0x10;
@@ -507,6 +716,7 @@ unsafe fn strip_delta(st: &mut DentState) {
         std::ptr::write_volatile((cont + OFF_CONT_F4) as *mut u32, st.f4_orig);
     }
     st.f4_forced = false;
+    st.owner_image = 0; st.owner_veh = 0; st.owner_c01 = 0;
     if TARGET_CONT.load(Ordering::Relaxed) == cont { TARGET_CONT.store(0, Ordering::Relaxed); }
 }
 
@@ -524,7 +734,7 @@ unsafe fn dent_after_solve(container: usize) {
     let strn = f32::from_bits(STR_BITS.load(Ordering::Relaxed)).clamp(0.0, 1.0);
     if container == 0 { return; }
     let target = TARGET_CONT.load(Ordering::Relaxed);
-    let mut st = match DENT.lock() { Ok(g) => g, Err(_) => return };
+    let mut st = match DENT.lock() { Ok(g) => g, Err(p) => p.into_inner() };
     if !(target == container || (st.active && st.container == container)) { return; }
     // envelope timeout: if Lua stops sending deform_op (station off, menu, vehicle gone), release
     if !st.active && env <= 0.0005 && punch <= 0.0005 && sub <= 0.0005 && kick <= 0.0005 && click <= 0.0005 && beat <= 0.0005 { return; }
@@ -542,8 +752,8 @@ unsafe fn dent_after_solve(container: usize) {
     let parts = rq(mesh + 0x30);
     if parts == 0 { return; }
     let vlimit = (vcount as usize).min(200_000);
-    let mut flagged: Vec<(usize, usize, usize)> = Vec::new();
-    let mut statics: Vec<(usize, usize)> = Vec::new();
+    let mut flagged: Vec<(usize, usize, usize)> = Vec::with_capacity(nparts.min(64));
+    let mut static_n = 0usize;
     let mut maxv = 0usize;
     let mut part_summary = String::new();
     for i in 0..nparts {
@@ -560,7 +770,7 @@ unsafe fn dent_after_solve(container: usize) {
             flagged.push((i, base, cnt));
             if base + cnt > maxv { maxv = base + cnt; }
         } else {
-            statics.push((base, cnt));
+            static_n += 1;
         }
     }
     if flagged.is_empty() {
@@ -573,8 +783,9 @@ unsafe fn dent_after_solve(container: usize) {
     if maxv == 0 { return; }
     let relayout = st.container != container || st.last_delta.len() != maxv;
     if relayout {
-        // an old car keeps its last delta forever unless we remove it before switching
-        if st.container != 0 && st.container != container { strip_delta(&mut st); }
+        // an old car keeps its last delta forever unless we remove it before switching/relayout
+        let dirty = st.last_delta.iter().any(|d| d[0] != 0.0 || d[1] != 0.0 || d[2] != 0.0);
+        if st.container != 0 && (st.container != container || dirty) { strip_delta(&mut st); }
         st.container = container;
         st.last_delta = vec![[0.0f32; 3]; maxv];
         st.vwt = vec![0.0f32; maxv];
@@ -583,6 +794,10 @@ unsafe fn dent_after_solve(container: usize) {
         st.vgrp = vec![0u8; maxv];
         st.flagged.clear();
         st.active = false;
+        st.calib = [GroupCalib::default(); 4];
+        st.moved_g = [0; 4];
+        st.max_g = [0.0; 4];
+        st.dead_t = [0.0; 4];
         st.ox = [0.0; 4]; st.ov = [0.0; 4]; st.env_slow = 0.0; st.have_time = false;
         st.moved = 0;
         st.dumped = false;
@@ -594,7 +809,7 @@ unsafe fn dent_after_solve(container: usize) {
     if !st.layout_ok { return; }
     if !st.dumped {
         st.dumped = true;
-        crate::log(&format!("deform hook: cont {container:#x} f4 {f4} f8 {f8} vcount {vcount} nparts {nparts} flagged {} static {} maxv {maxv} p140 {p140:#x} p150 {p150:#x} mesh {mesh:#x} parts {parts:#x} | {part_summary}", flagged.len(), statics.len()));
+        crate::log(&format!("deform hook: cont {container:#x} f4 {f4} f8 {f8} vcount {vcount} nparts {nparts} flagged {} static {} maxv {maxv} p140 {p140:#x} p150 {p150:#x} mesh {mesh:#x} parts {parts:#x} | {part_summary}", flagged.len(), static_n));
     }
     if p150 == 0 {
         let msg = format!("deform hook: cont {container:#x} f4={f4} and p150=0: mask/copy/upload path disabled");
@@ -606,7 +821,11 @@ unsafe fn dent_after_solve(container: usize) {
     }
     // (Re)build the weights when a new activation starts.
     if !st.active && (env > 0.0005 || punch > 0.0005 || sub > 0.0005 || kick > 0.0005 || click > 0.0005 || beat > 0.0005) {
-        build_weights(&mut st, p140, maxv, &flagged, &statics);
+        if !build_weights(&mut st, p140, maxv, &flagged, &static_n) {
+            // No usable weights (too few vertices / not ready): do not arm the hook.
+            st.active = false;
+            return;
+        }
         st.active = true;
         st.have_time = false;
         st.ox = [0.0; 4]; st.ov = [0.0; 4]; st.env_slow = env; st.sub_slow = sub; st.kick_slow = kick;
@@ -656,12 +875,15 @@ unsafe fn dent_after_solve(container: usize) {
     let sub_hp = (sub_g - st.sub_slow) * 1.8;
     let kick_hp = (kick_g - st.kick_slow) * 1.8;
     let slow_drive = (env_g - st.env_slow) * 1.2;
-    let drive = [
+    let mut drive = [
         1.2 * sub_hp + 0.9 * beat_g,
         0.6 * sub_hp + 0.7 * slow_drive + 0.8 * punch_g + 0.4 * beat_g,
         0.8 * kick_hp + 1.0 * punch_g,
         (0.35 + 0.65 * buzz) * (1.3 * click_g + 0.5 * punch_g),
     ];
+    // Per-car calibration: a group that this car does not have (no usable vertices) hands its
+    // drive to a present neighbour so the bass still shows on the panels the car does have.
+    apply_reroute(&mut drive, &st.calib);
     let freq = [2.0f32, 4.0, 6.0, 8.0];
     let damp = [0.55f32, 0.35, 0.20, 0.12];
     if dt > 0.0002 {
@@ -678,13 +900,13 @@ unsafe fn dent_after_solve(container: usize) {
                 x += v * h;
             }
             st.ox[g] = x.clamp(-1.5, 1.5);
-            st.ov[g] = v;
+            st.ov[g] = v.clamp(-50.0, 50.0);
         }
     }
     let mut sat = [0.0f32; 4];
     for g in 0..4 { sat[g] = ((1.6 * st.ox[g]).tanh() / 0.9217f32).clamp(-1.0, 1.0); }
     let strk = strn.powf(1.5);
-    let quiet = env <= 0.001 && punch <= 0.001 && sub <= 0.001 && kick <= 0.001 && click <= 0.001 && beat <= 0.001
+    let quiet = env_g <= 0.001 && punch_g <= 0.001 && sub_g <= 0.001 && kick_g <= 0.001 && click_g <= 0.001 && beat_g <= 0.001
         && st.ox.iter().all(|x| x.abs() < 0.01) && st.ov.iter().all(|v| v.abs() < 0.02);
     if quiet {
         let mut touched = 0usize;
@@ -713,6 +935,8 @@ unsafe fn dent_after_solve(container: usize) {
     let mut moved = 0usize;
     let mut max_a = 0f32;
     let mut dirty_n = 0usize;
+    let mut mg = [0u32; 4];
+    let mut xg = [0f32; 4];
     for &(_idx, base, cnt) in &flagged {
         for v in base..base + cnt {
             let p = p140 + v * 0x10;
@@ -722,7 +946,8 @@ unsafe fn dent_after_solve(container: usize) {
             let bx = cur[0] - d_prev[0];
             let by = cur[1] - d_prev[1];
             let bz = cur[2] - d_prev[2];
-            let a = strk * sat[st.vgrp[v] as usize] * st.vtgt[v] * st.vwt[v];
+            let gg = st.vgrp[v] as usize;
+            let a = strk * sat[gg.min(3)] * st.vtgt[v] * st.vwt[v];
             let dir = st.vdir[v];
             let nd = [dir[0] * a, dir[1] * a, dir[2] * a];
             write_v3(p, [bx + nd[0], by + nd[1], bz + nd[2]]);
@@ -730,7 +955,31 @@ unsafe fn dent_after_solve(container: usize) {
             let m = (nd[0] * nd[0] + nd[1] * nd[1] + nd[2] * nd[2]).sqrt();
             if m > max_a { max_a = m; }
             if m > 0.002 { dirty_n += 1; }
-            if a.abs() > 1e-5 { moved += 1; }
+            if a.abs() > 1e-5 {
+                moved += 1;
+                if gg < 4 {
+                    mg[gg] += 1;
+                    if m > xg[gg] { xg[gg] = m; }
+                }
+            }
+        }
+    }
+    // Runtime check: if a group that should exist on this car moves nothing while it is driven,
+    // mark it absent once and reroute its drive (self-healing without per-frame extra work).
+    for g in 0..4 {
+        if mg[g] > st.moved_g[g] { st.moved_g[g] = mg[g]; }
+        if xg[g] > st.max_g[g] { st.max_g[g] = xg[g]; }
+        let peak_w = st.calib[g].peak_w;
+        let absent = st.calib[g].absent;
+        if dead_group_step(&mut st.dead_t[g], drive[g], mg[g], strk, peak_w, absent, dt) {
+            let mut target = -1i8;
+            for &t in &REROUTE_PREF[g] { if !st.calib[t].absent { target = t as i8; break; } }
+            if target < 0 { for t in 0..4 { if t != g && !st.calib[t].absent { target = t as i8; break; } } }
+            st.calib[g].absent = true;
+            st.calib[g].reroute = target;
+            st.dead_t[g] = 0.0;
+            crate::log(&format!("deform calibrate: group {} moved nothing while driven, rerouted to {}",
+                GROUP_NAMES[g], if target >= 0 { GROUP_NAMES[target as usize] } else { "none" }));
         }
     }
     st.moved = moved;
@@ -740,13 +989,18 @@ unsafe fn dent_after_solve(container: usize) {
         let hd_us = HOOK_DENT_NS.swap(0, Ordering::Relaxed) / hn / 1000;
         let vq_n = crate::probe::VQ_N.swap(0, Ordering::Relaxed);
         let vq_ms = crate::probe::VQ_NS.swap(0, Ordering::Relaxed) / 1_000_000;
-        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} dirty {dirty_n} groups {} static {} f4 {f4} f8 {f8} calls {} forces {} p150 {p150:#x} orig_us {ho_us} dent_us {hd_us} vq_ms {vq_ms} vq_n {vq_n}", st.ox[0], st.ox[1], st.ox[2], st.ox[3], sat[0], sat[1], sat[2], sat[3], max_a * 100.0, st.groups, st.static_parts, st.calls, st.forces);
+        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} g_moved [{},{},{},{}] g_cm [{:.2},{:.2},{:.2},{:.2}] dirty {dirty_n} groups {} static {} f4 {f4} f8 {f8} calls {} forces {} p150 {p150:#x} orig_us {ho_us} dent_us {hd_us} vq_ms {vq_ms} vq_n {vq_n}",
+            st.ox[0], st.ox[1], st.ox[2], st.ox[3], sat[0], sat[1], sat[2], sat[3], max_a * 100.0,
+            st.moved_g[0], st.moved_g[1], st.moved_g[2], st.moved_g[3],
+            st.max_g[0] * 100.0, st.max_g[1] * 100.0, st.max_g[2] * 100.0, st.max_g[3] * 100.0,
+            st.groups, st.static_parts, st.calls, st.forces);
         if st.last_msg != msg {
             st.last_log = Instant::now();
             st.last_msg = msg.clone();
             crate::log(&msg);
         }
         st.calls = 0; st.forces = 0;
+        st.moved_g = [0; 4]; st.max_g = [0.0; 4];
     }
 }
 
@@ -959,6 +1213,19 @@ pub fn restore(reason: &str) {
 /// calls, and VirtualQuery is milliseconds slow in this process — never resolve it on the 20 Hz path.
 static CHAIN: LazyLock<Mutex<(usize, usize, usize)>> = LazyLock::new(|| Mutex::new((0, 0, 0)));
 static LAST_OP_BITS: AtomicU64 = AtomicU64::new(0);
+/// Rate limit for expensive C01/container resolution (several VirtualQuery calls): at most once
+/// per second per vehicle while the container is unavailable.
+static RESOLVE_TRY: LazyLock<Mutex<(usize, Instant)>> = LazyLock::new(|| Mutex::new((0, Instant::now() - Duration::from_secs(99))));
+
+fn may_resolve(veh: usize, now: Instant) -> bool {
+    let mut g = match RESOLVE_TRY.lock() { Ok(g) => g, Err(p) => p.into_inner() };
+    if g.0 != veh || now.duration_since(g.1) >= Duration::from_secs(1) {
+        *g = (veh, now);
+        true
+    } else {
+        false
+    }
+}
 
 /// Bass envelope -> vertex hook. Payload: {"cmd":"deform_op","on":true,"env":0..1} or {"cmd":"deform_op","on":false}.
 pub fn op_cmd(payload: &str) {
@@ -992,12 +1259,14 @@ pub fn op_cmd(payload: &str) {
         }
     }
     let image = match crate::find_image() { Some((b, _)) => b, None => return };
+    let now = Instant::now();
     let veh = current_vehicle(image);
     if veh == 0 { fail_log("deform op: no vehicle"); return; }
     let cached = CHAIN.lock().map(|g| *g).unwrap_or((0, 0, 0));
-    let (c01, container) = if cached.0 == veh && cached.1 != 0 && cached.2 != 0 {
+    let (c01, mut container) = if cached.0 == veh && cached.1 != 0 && cached.2 != 0 {
         (cached.1, cached.2)
     } else {
+        if !may_resolve(veh, now) { fail_log(&format!("deform op: resolve backoff veh {veh:#x}")); return; }
         let (_ecs, c01) = match unsafe { c01_of(image, veh) } {
             Some(v) => v,
             None => { fail_log(&format!("deform op: C01 unresolved veh {veh:#x}")); return; }
@@ -1006,12 +1275,28 @@ pub fn op_cmd(payload: &str) {
         if let Ok(mut g) = CHAIN.lock() { *g = (veh, c01, container); }
         (c01, container)
     };
+    if container == 0 { fail_log("deform op: container unresolved, waiting"); return; }
     let switching = match STATE.lock() {
         Ok(st) => st.active && (st.veh != veh || st.c01 != c01),
         Err(_) => return,
     };
     if switching { restore("vehicle change"); }
-    let now = Instant::now();
+    // On arming only: make sure the container is still readable. A stale / not yet initialised
+    // container must never be dereferenced (the 1.1.0 crash was rq(container+0x130) = 0xFF..FF -> rb).
+    let was_active = STATE.lock().map(|st| st.active).unwrap_or(false);
+    if !was_active && !unsafe { crate::probe::readable(container, OFF_CONT_SCALE + 4) } {
+        if let Ok(mut g) = CHAIN.lock() { *g = (0, 0, 0); }
+        if !may_resolve(veh, now) { fail_log(&format!("deform op: container {container:#x} unreadable (backoff)")); return; }
+        let fresh = unsafe { resolve_container(image, c01) }.unwrap_or(0);
+        if fresh != 0 && unsafe { crate::probe::readable(fresh, OFF_CONT_SCALE + 4) } {
+            container = fresh;
+            if let Ok(mut g) = CHAIN.lock() { *g = (veh, c01, fresh); }
+        } else {
+            fail_log(&format!("deform op: container {container:#x} unreadable, waiting"));
+            return;
+        }
+    }
+    let due;
     {
         let mut st = match STATE.lock() { Ok(g) => g, Err(_) => return };
         if !st.active {
@@ -1029,40 +1314,278 @@ pub fn op_cmd(payload: &str) {
             st.container = container;
         }
         st.last_cmd = now;
+        due = now.duration_since(st.last_log) >= Duration::from_secs(1);
+        if due { st.last_log = now; }
     }
     unsafe {
-        if container != 0 && VT_CONT.load(Ordering::Relaxed) != container {
+        // VirtualQuery is milliseconds slow in this process: re-validate the container only on the
+        // 1 Hz summary tick, never on the 20 Hz deform_op path.
+        if due && !crate::probe::readable(container, OFF_CONT_SCALE + 4) {
+            crate::log(&format!("deform op: container {container:#x} became unreadable, releasing"));
+            if let Ok(mut g) = CHAIN.lock() { *g = (0, 0, 0); }
+            if let Ok(mut st) = STATE.lock() { st.active = false; }
+            if let Ok(mut d) = DENT.lock() { strip_delta(&mut d); }
+            PUNCH_BITS.store(0, Ordering::Relaxed);
+            SUB_BITS.store(0, Ordering::Relaxed);
+            KICK_BITS.store(0, Ordering::Relaxed);
+            CLICK_BITS.store(0, Ordering::Relaxed);
+            BEAT_BITS.store(0, Ordering::Relaxed);
+            ENV_BITS.store(0, Ordering::Relaxed);
+            OP_NS.fetch_add(t_op.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            OP_N.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        if due && VT_CONT.load(Ordering::Relaxed) != container && crate::probe::readable(container, 8) {
             let vt = rq(container);
-            let f18 = if vt != 0 { rq(vt + 0x18) } else { 0 };
+            let f18 = if vt != 0 && crate::probe::readable(vt + 0x18, 8) { rq(vt + 0x18) } else { 0 };
             VT_CONT.store(container, Ordering::Relaxed);
             crate::log(&format!("deform vtable: cont {container:#x} vt {vt:#x} (image+{:#x}) slot18 {f18:#x} (image+{:#x})", vt.wrapping_sub(image), f18.wrapping_sub(image)));
         }
-        if container != 0 {
-            let prev = TARGET_CONT.swap(container, Ordering::Relaxed);
-            if prev != 0 && prev != container { ENV_BITS.store(0, Ordering::Relaxed); }
-            TARGET_CONT.store(container, Ordering::Relaxed);
-            ENV_BITS.store(env.to_bits(), Ordering::Relaxed);
-        }
-        let due = {
-            let mut st = match STATE.lock() { Ok(g) => g, Err(_) => return };
-            let due = now.duration_since(st.last_log) >= Duration::from_secs(1);
-            if due { st.last_log = now; }
-            due
-        };
+        let prev = TARGET_CONT.swap(container, Ordering::Relaxed);
+        if prev != 0 && prev != container { ENV_BITS.store(0, Ordering::Relaxed); }
+        TARGET_CONT.store(container, Ordering::Relaxed);
+        ENV_BITS.store(env.to_bits(), Ordering::Relaxed);
         // NOTE: the game's own deformScale/weight update (0x57272B0) is NOT called any more: the
         // weights it rebuilds are not what moves the vertices (our hook writes them directly) and
         // calling it up to 20x/s cost several FPS while the bass was active.
         if due {
-            let (state0, ops, f4, vcount) = if container != 0 {
-                let states = rq(container + OFF_CONT_STATES);
-                let s0 = if states != 0 { rb(states) } else { 0xFF };
-                (s0, rd(container + OFF_CONT_OP_COUNT), rd(container + OFF_CONT_F4), rd(container + 0x14C))
-            } else { (0, 0, 0, 0) };
+            let states = rq(container + OFF_CONT_STATES);
+            let s0 = if states != 0 && crate::probe::readable(states, 1) { rb(states) } else { 0xFF };
+            let (ops, f4, vcount) = (rd(container + OFF_CONT_OP_COUNT), rd(container + OFF_CONT_F4), rd(container + 0x14C));
             let op_n = OP_N.swap(0, Ordering::Relaxed).max(1);
             let op_us = OP_NS.swap(0, Ordering::Relaxed) / op_n / 1000;
-            crate::log(&format!("deform op: env {:.2} cont {container:#x} state0 {state0:#x} ops {ops} f4 {f4:#x} vcount {vcount} op_us {op_us} n {}", env, op_n));
+            crate::log(&format!("deform op: env {:.2} cont {container:#x} state0 {s0:#x} ops {ops} f4 {f4:#x} vcount {vcount} op_us {op_us} n {}", env, op_n));
         }
     }
     OP_NS.fetch_add(t_op.elapsed().as_nanos() as u64, Ordering::Relaxed);
     OP_N.fetch_add(1, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn add_part(pos: &mut Vec<[f32; 3]>, parts: &mut Vec<(usize, usize, usize)>, idx: usize, pts: Vec<[f32; 3]>) {
+        let base = pos.len();
+        let cnt = pts.len();
+        pos.extend(pts);
+        parts.push((idx, base, cnt));
+    }
+
+    /// Synthetic car: shell with a raised cabin top, two side doors, front/rear bumpers and a bonnet.
+    fn synth_car(l: f32, w: f32, h: f32, roof_shift: f32, roof_half_y: f32, sparse_roof: bool, with_hood: bool) -> (Vec<[f32; 3]>, Vec<(usize, usize, usize)>) {
+        let mut pos = Vec::new();
+        let mut parts = Vec::new();
+        let mut shell = Vec::new();
+        let cy0 = -l * 0.05 + roof_shift;
+        for iy in 0..9 {
+            let y = -l / 2.0 + l * iy as f32 / 8.0;
+            for ix in 0..5 {
+                let x = -w * 0.45 + w * 0.9 * ix as f32 / 4.0;
+                let in_roof = (y - cy0).abs() < roof_half_y * l;
+                if sparse_roof && in_roof && x.abs() > w * 0.25 { continue; }
+                let z = if in_roof { h } else { h * 0.62 };
+                shell.push([x, y, z]);
+            }
+        }
+        for iy in 0..9 {
+            let y = -l / 2.0 + l * iy as f32 / 8.0;
+            for z in [0.15 * h, 0.45 * h, 0.75 * h] {
+                shell.push([-w / 2.0, y, z]);
+                shell.push([w / 2.0, y, z]);
+            }
+        }
+        for z in [0.1 * h, 0.3 * h, 0.55 * h] {
+            for x in [-w * 0.35, 0.0, w * 0.35] {
+                shell.push([x, l / 2.0, z]);
+                shell.push([x, -l / 2.0, z]);
+            }
+        }
+        add_part(&mut pos, &mut parts, 0, shell);
+        for (k, side) in [(1usize, -1.0f32), (2, 1.0)] {
+            let mut pts = Vec::new();
+            for iy in 0..4 {
+                let y = -l * 0.30 + l * 0.60 * iy as f32 / 3.0;
+                for iz in 0..3 {
+                    let z = h * (0.20 + 0.30 * iz as f32);
+                    pts.push([side * w * 0.5, y, z]);
+                }
+            }
+            add_part(&mut pos, &mut parts, k, pts);
+        }
+        for (k, sy) in [(3usize, 1.0f32), (4, -1.0)] {
+            let mut pts = Vec::new();
+            for ix in 0..4 {
+                let x = -w * 0.36 + w * 0.72 * ix as f32 / 3.0;
+                for iz in 0..3 {
+                    let z = h * (0.05 + 0.12 * iz as f32);
+                    pts.push([x, sy * l * 0.48, z]);
+                }
+            }
+            add_part(&mut pos, &mut parts, k, pts);
+        }
+        if with_hood {
+            let mut pts = Vec::new();
+            for ix in 0..4 {
+                let x = -w * 0.36 + w * 0.72 * ix as f32 / 3.0;
+                for iy in 0..3 {
+                    let y = l * (0.12 + 0.16 * iy as f32);
+                    pts.push([x, y, h * 0.62]);
+                }
+            }
+            add_part(&mut pos, &mut parts, 5, pts);
+        }
+        (pos, parts)
+    }
+
+    #[test]
+    fn normal_car_hits_all_group_targets() {
+        let (pos, parts) = synth_car(4.5, 1.8, 1.4, 0.0, 0.30, false, true);
+        let plan = compute_weights(&pos, &parts).expect("plan");
+        assert_eq!(plan.mismatch, 0);
+        for g in 0..4 {
+            let c = plan.calib[g];
+            assert!(!c.absent, "group {g} absent");
+            assert!(c.n >= 4, "group {g} n={}", c.n);
+            let target = GROUP_TARGET[g] * 1000.0;
+            assert!((c.peak_mm - target).abs() < 0.05, "group {g} peak {} vs {}", c.peak_mm, target);
+            assert!(c.gain >= 1.0 && c.gain <= MAX_GAIN);
+        }
+        assert!(plan.nz > 0 && plan.active_parts > 0);
+    }
+
+    #[test]
+    fn weak_group_is_gained_or_filled_to_target() {
+        let (pos, parts) = synth_car(4.5, 1.8, 1.4, 0.0, 0.30, true, true);
+        let plan = compute_weights(&pos, &parts).expect("plan");
+        assert_eq!(plan.mismatch, 0);
+        for g in 0..4 {
+            let c = plan.calib[g];
+            assert!(!c.absent, "group {g} absent");
+            let target = GROUP_TARGET[g] * 1000.0;
+            assert!((c.peak_mm - target).abs() < 0.05, "group {g} peak {} vs {}", c.peak_mm, target);
+        }
+        assert!(plan.calib.iter().any(|c| c.gain > 1.0 || c.fallback > 0));
+    }
+
+    #[test]
+    fn fallback_weight_peaks_at_top_centre() {
+        let zq = [0.0, 0.2, 0.5, 0.55, 0.8, 0.9, 1.0, 1.2];
+        let w = fallback_weight([0.0, 0.0, 1.2], 0, 0.0, 0.0, 1.0, 2.0, &zq);
+        assert!(w > 0.95, "roof fallback {w}");
+        let w2 = fallback_weight([0.0, 2.0, 0.0], 3, 0.0, 0.0, 1.0, 2.0, &zq);
+        assert!(w2 > 0.5, "bumper fallback {w2}");
+    }
+
+    #[test]
+    fn missing_groups_are_absent_and_rerouted() {
+        // Sides only: no roof, bonnet/boot or bumpers -> those groups are absent and route to a present one.
+        let mut pos = Vec::new();
+        let mut parts = Vec::new();
+        for (k, side) in [(0usize, -1.0f32), (1, 1.0)] {
+            let mut pts = Vec::new();
+            for iy in 0..4 {
+                for iz in 0..4 {
+                    pts.push([side * 0.9, -1.5 + iy as f32, 0.2 + iz as f32 * 0.3]);
+                }
+            }
+            add_part(&mut pos, &mut parts, k, pts);
+        }
+        let plan = compute_weights(&pos, &parts).expect("plan");
+        assert!(plan.calib[2].n > 0);
+        for g in [0usize, 1, 3] {
+            assert!(plan.calib[g].absent, "group {g} should be absent");
+            assert!(plan.calib[g].reroute >= 0, "group {g} has no reroute");
+            let t = plan.calib[g].reroute as usize;
+            assert!(!plan.calib[t].absent && t != g);
+        }
+        let mut drive = [1.0, 0.0, 0.0, 0.0];
+        let calib = [GroupCalib { absent: true, reroute: 2, ..GroupCalib::default() }, GroupCalib::default(), GroupCalib::default(), GroupCalib::default()];
+        apply_reroute(&mut drive, &calib);
+        assert_eq!(drive[0], 0.0);
+        assert!((drive[2] - 0.75).abs() < 1e-6);
+        // Reroute chain: 0 -> 1 -> 2 (1 became absent at runtime): both add to 2, no drive lost.
+        let chain = [
+            GroupCalib { absent: true, reroute: 1, ..GroupCalib::default() },
+            GroupCalib { absent: true, reroute: 2, ..GroupCalib::default() },
+            GroupCalib::default(),
+            GroupCalib::default(),
+        ];
+        let mut d2 = [1.0, 0.4, 0.2, 0.0];
+        apply_reroute(&mut d2, &chain);
+        assert_eq!(d2[0], 0.0);
+        assert_eq!(d2[1], 0.0);
+        assert!((d2[2] - (0.2 + 0.75 * 1.0 + 0.75 * 0.4)).abs() < 1e-5);
+        // All absent: drive is zeroed, no panic.
+        let all_absent = [GroupCalib { absent: true, reroute: -1, ..GroupCalib::default() }; 4];
+        let mut d3 = [0.5, 0.5, 0.5, 0.5];
+        apply_reroute(&mut d3, &all_absent);
+        assert_eq!(d3, [0.0; 4]);
+    }
+
+    #[test]
+    fn dead_group_step_ignores_zero_strength_and_resets() {
+        let mut t = 0.0f32;
+        // Strength 0 (Deform % = 0): never dead, timer stays 0.
+        for _ in 0..100 { assert!(!dead_group_step(&mut t, 1.0, 0, 0.0, 1.0, false, 0.05)); }
+        assert_eq!(t, 0.0);
+        // Present group with weights, driven, moving nothing: becomes dead after > 2 s.
+        let mut t2 = 0.0f32;
+        let mut fired = false;
+        for _ in 0..50 {
+            if dead_group_step(&mut t2, 0.5, 0, 0.7, 1.0, false, 0.05) { fired = true; break; }
+        }
+        assert!(fired);
+        // Any movement resets the timer.
+        let mut t3 = 1.9f32;
+        assert!(!dead_group_step(&mut t3, 0.5, 3, 0.7, 1.0, false, 0.05));
+        assert_eq!(t3, 0.0);
+        // Absent group or low peak weight: ignored.
+        let mut t4 = 0.0f32;
+        for _ in 0..100 { assert!(!dead_group_step(&mut t4, 1.0, 0, 0.7, 0.01, false, 0.05)); }
+        assert_eq!(t4, 0.0);
+    }
+
+    #[test]
+    fn degenerate_and_nan_geometry_is_safe() {
+        // 16 identical points: finite, no panic, most groups absent.
+        let pos = vec![[0.0f32; 3]; 16];
+        let plan = compute_weights(&pos, &[(0, 0, 16)]).expect("plan");
+        assert!(plan.vwt.iter().all(|w| w.is_finite()));
+        assert_eq!(plan.mismatch, 0);
+        // NaN/Inf vertices are skipped; a malformed range is ignored.
+        let mut pos2: Vec<[f32; 3]> = (0..40).map(|i| [(i % 5) as f32 * 0.4 - 0.8, (i / 5) as f32 * 0.4 - 1.6, ((i / 7) % 4) as f32 * 0.4]).collect();
+        pos2[3] = [f32::NAN, 0.0, 0.0];
+        pos2[7] = [f32::INFINITY, 0.0, 0.0];
+        let parts = vec![(0usize, 0usize, 40usize), (1, 35, 100)];
+        let plan2 = compute_weights(&pos2, &parts).expect("plan2");
+        assert!(plan2.vwt.iter().all(|w| w.is_finite()));
+        assert_eq!(plan2.mismatch, 0);
+        // smoothstep edges: equal and reversed bounds are finite and monotonic in the right direction.
+        assert_eq!(smoothstep(1.0, 1.0, 0.5), 0.0);
+        assert_eq!(smoothstep(1.0, 1.0, 1.5), 1.0);
+        assert!(smoothstep(-0.72, -0.95, -0.95) > smoothstep(-0.72, -0.95, -0.72));
+    }
+
+    #[test]
+    fn duplicate_vertices_get_identical_weights() {
+        let (mut pos, mut parts) = synth_car(4.5, 1.8, 1.4, 0.0, 0.30, false, true);
+        let (_, b, n) = parts[0];
+        let dup: Vec<[f32; 3]> = pos[b..b + n].to_vec();
+        add_part(&mut pos, &mut parts, 6, dup);
+        let plan = compute_weights(&pos, &parts).expect("plan");
+        assert_eq!(plan.mismatch, 0);
+        let (_, b2, n2) = parts[parts.len() - 1];
+        for i in 0..n.min(n2) {
+            assert_eq!(plan.vwt[b + i], plan.vwt[b2 + i], "weight differs at {i}");
+            assert_eq!(plan.vgrp[b + i], plan.vgrp[b2 + i], "group differs at {i}");
+            assert_eq!(plan.vtgt[b + i], plan.vtgt[b2 + i], "target differs at {i}");
+        }
+    }
+
+    #[test]
+    fn group_targets_and_gain_bounds() {
+        assert_eq!(GROUP_TARGET, [0.020, 0.012, 0.016, 0.008]);
+        assert!(MAX_GAIN > 1.0 && MAX_GAIN <= 4.0);
+    }
 }

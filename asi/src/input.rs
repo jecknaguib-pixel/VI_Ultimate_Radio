@@ -32,10 +32,15 @@ fn collect_keys(image: usize) -> Option<Vec<u32>> {
         let count = rd(map + MAP_COUNT) as usize;
         let table = rq(map + MAP_TABLE);
         if table == 0 || count == 0 || count > 0x4000 { return None; }
+        let span = count.checked_mul(BUCKET_STRIDE)?;
+        // One VirtualQuery for the whole contiguous bucket table (it costs milliseconds here).
+        // If the table is split across regions, fall back to per-bucket checks (rare path).
+        let whole = crate::probe::readable(table, span);
+        if !whole && !crate::probe::readable(table, BUCKET_STRIDE) { return None; }
         let mut keys = Vec::with_capacity(1024);
         for b in 0..count {
             let base = table + b * BUCKET_STRIDE;
-            if !crate::probe::readable(base, BUCKET_STRIDE) { continue; }
+            if !whole && !crate::probe::readable(base, BUCKET_STRIDE) { continue; }
             for s in 0..SLOTS {
                 // Slot tag byte: high bit set = empty/tombstone; only occupied slots hold real keys.
                 if rb(base + s) & 0x80 != 0 { continue; }
@@ -50,23 +55,23 @@ fn collect_keys(image: usize) -> Option<Vec<u32>> {
 
 pub fn block_all() {
     let image = match crate::find_image() { Some((b, _)) => b, None => return };
-    let keys = {
-        let mut cache = match KEYS.lock() { Ok(g) => g, Err(_) => return };
-        if cache.is_empty() {
-            match collect_keys(image) {
-                Some(k) if !k.is_empty() => *cache = k,
-                _ => return,
-            }
+    let mut cache = match KEYS.lock() { Ok(g) => g, Err(_) => return };
+    if cache.is_empty() {
+        match collect_keys(image) {
+            Some(k) if !k.is_empty() => *cache = k,
+            _ => return,
         }
-        cache.clone()
-    };
+    }
     unsafe {
         let disable: unsafe extern "system" fn(i32, u32, u32) = std::mem::transmute(image + FN_DISABLE_ACTION);
-        for key in &keys {
-            disable(0, *key, 1);
+        // Like VISE's own menu/console: groups 0 (gameplay) and 2 (frontend/game menu).
+        for group in [0i32, 2] {
+            for key in cache.iter() {
+                disable(group, *key, 1);
+            }
         }
     }
     if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        crate::log(&format!("input: disabled {} control actions (cached)", keys.len()));
+        crate::log(&format!("input: disabled {} control actions per tick (cached, groups 0 and 2)", cache.len()));
     }
 }

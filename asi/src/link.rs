@@ -137,6 +137,7 @@ struct Link {
     play_req_at: Option<Instant>,   // the last automatic start attempt (media key / window poke / Play)
     play_reqs: u32,                 // automatic start attempts for this missing-session gap
     last_wheel_open: bool,          // radio wheel hold on the previous tick (HUD volume bar visibility)
+    last_wheel_sent: Instant,       // last viradio:wheel emit (heartbeat while the wheel stays open)
     last_bass_seq: u32,             // bass snapshot sequence seen on the previous tick
     bass_fresh_at: Option<Instant>, // when the bass snapshot last advanced (stale = station not playing)
     last_bass_amount: f32,          // last shake amount emitted to the Luau camera shake
@@ -188,7 +189,7 @@ fn run() {
                        art: crate::art::Art::new(toml_bool(&toml, "album_art").unwrap_or(false)), diag: crate::diag::Diag::new(),
                        manual_pause: false, source_id: String::new(), session_seen: false,
                        session_missing_since: None, last_session: None, ever_played: false, play_req_at: None, play_reqs: 0,
-                       last_wheel_open: false, last_bass_seq: 0, bass_fresh_at: None, last_bass_amount: 0.0, last_bass_active: false,
+                       last_wheel_open: false, last_wheel_sent: Instant::now(), last_bass_seq: 0, bass_fresh_at: None, last_bass_amount: 0.0, last_bass_active: false,
                        last_bass_emit: Instant::now() };
     crate::source::ensure_autostart();
     l.pause_on_start = toml_bool(&toml, "pause_on_start").unwrap_or(true);
@@ -460,10 +461,16 @@ impl Link {
         let image = crate::image_base();
         let (want, on, paused) = self.radio_state(image);
         let wheel_open = crate::pad::radio_wheel_open();
-        if wheel_open != self.last_wheel_open {
+        let wheel_changed = wheel_open != self.last_wheel_open;
+        // Re-emit the open state every 500 ms so a lost event can never leave the HUD bar stuck on screen.
+        let wheel_heartbeat = wheel_open && self.last_wheel_sent.elapsed() >= Duration::from_millis(500);
+        if wheel_changed || wheel_heartbeat {
             self.last_wheel_open = wheel_open;
+            self.last_wheel_sent = Instant::now();
             crate::vise_bridge::emit_wheel_event(wheel_open);
-            log(&format!("hud: radio wheel {}", if wheel_open { "open" } else { "closed" }));
+            if wheel_changed {
+                log(&format!("hud: radio wheel {}", if wheel_open { "open" } else { "closed" }));
+            }
         }
         // Bass shake: our station's low-frequency envelope -> amount 0..1 for the Luau gameplay-camera shake.
         // Only while in the player's car and while the car radio is actually playing our station; stale snapshots

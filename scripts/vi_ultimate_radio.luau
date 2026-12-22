@@ -496,30 +496,19 @@ local deform_reset: () -> () = nil
 -- Forward declaration: hair helpers below read bass_shake at runtime; the table is created later.
 local bass_shake: any = nil
 local menu_blocked = false
-local menu_block_next = 0
--- Gameplay control actions (from ui_kit's verified list; never the GAME_MENU_*/SCRIPT_PAD_*/
--- FRONTEND_* actions the kit reads for navigation). DISABLE_CONTROL_ACTION's third argument must
--- be true to actually disable the action; ui_kit passes false (a no-op in 1.0.2.1).
-local MENU_BLOCK_HASHES = {
-    0x4CF871D0, 0x0F39B3D4, 0x972F8D1E, 0xE8342FF2, 0x580C4473, 0xF1301666, 0xAC4BD4F1,
-    0xD9D0E1C0, 0x8FFC75D6, 0xCEFD9220, 0x07CE1E61, 0xF84FA74F, 0xB2F377E8, 0xE30CD707,
-    0xDE794E3E, 0xDB096B85, 0x06052D11, 0x7DCA9C75, 0xB73BCA77, 0xF19BE385, 0x9469BE68,
-    0xCEE12B50, 0xD0842EDF, 0xF78D7337, 0x7F8D09B8, 0x9959A6F0, 0xF8982F00, 0xF63A17F9,
-    0x26A18F47, 0x09A92B8B, 0xF6BB7378, 0x424BD2D2, 0xFEFAB9B4, 0x63A0D258, 0x65D24C98,
-    0x22E0F7E7, 0x9785CE13, 0x889A626F, 0x4D8FB4C1, 0xFDA83190,
-}
-
-local function set_player_controls(on: boolean): string
-    if type(vise) ~= "table" or type(vise.native) ~= "table" or type(vise.native.call) ~= "function" then return "no native api" end
-    local ok1 = pcall(vise.native.call, "PLAYER::SET_PLAYER_CONTROL", "i32,i32,i32->", 0, if on then 0 else 1, 0)
-    local okc, ctrl = pcall(vise.native.call, "PLAYER::IS_PLAYER_CONTROL_ON", "i32->b", 0)
-    return string.format("set_ctrl=%s ctrl_on=%s", tostring(ok1), tostring(okc and ctrl))
-end
-
-local function block_gameplay_controls()
-    if type(vise) ~= "table" or type(vise.native) ~= "table" or type(vise.native.call) ~= "function" then return end
-    for _, h in ipairs(MENU_BLOCK_HASHES) do
-        pcall(vise.native.call, "PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, h, true)
+-- Gameplay and frontend control actions are disabled every tick from the ASI (all actions of the game's
+-- control map, groups 0 and 2, the same native VISE's own menu uses with p2 = true). ui_kit reads raw
+-- keyboard/gamepad input, so the F8 page keeps working while the game receives nothing.
+local function block_menu_input(open: boolean)
+    if open then
+        send({ cmd = "input_block" })
+        if not menu_blocked then
+            menu_blocked = true
+            if type(vise.log) == "function" then vise.log("menu: game controls blocked (input map, groups 0 and 2)") end
+        end
+    elseif menu_blocked then
+        menu_blocked = false
+        if type(vise.log) == "function" then vise.log("menu: game controls restored") end
     end
 end
 
@@ -533,7 +522,7 @@ local TR: { [string]: { [string]: string } } = {
         title = "VI Ultimate Radio",
         tab_menu = "Menu", tab_settings = "Settings", tab_bass = "Bass", tab_controls = "Controls", tab_help = "Help", tab_sources = "Sources",
         ui_default = "Default", ui_higher = "Higher", ui_lower = "Lower", ui_on = "On", ui_off = "Off",
-        author = "Author", by = "by vzlslvt  -  1.1.0", config_file = "Config file", config_path = "plugins/vi_ultimate_radio.toml",
+        author = "Author", by = "by vzlslvt  -  1.1.1", config_file = "Config file", config_path = "plugins/vi_ultimate_radio.toml",
         not_selected = "not selected", not_running = "not running", auto_tag = "[auto]", car_tag = "[car]", foot_tag = "[on foot]",
         no_source = "no source", idle = "idle",
         menu_station = "Station", menu_source = "Source", menu_volume = "Volume", menu_now = "Now playing",
@@ -649,8 +638,10 @@ local TR: { [string]: { [string]: string } } = {
         ctl_boost_d = "Low-shelf boost +0...+12 dB with a limiter. 1 dB per tap; hold 0.4 s to repeat.",
         ctl_pad_menu = "Mod menu",
         ctl_pad_menu_d = "Open or close this menu. The combo is set in Settings > Menu pad.",
+        ctl_wheel_kb = "Radio wheel",
+        ctl_wheel_kb_d = "Hold to open the game's radio wheel (Left arrow on a keyboard).",
         ctl_wheel = "Radio wheel",
-        ctl_wheel_d = "Hold to open the game's radio wheel (Left arrow on a keyboard, D-pad Left on a gamepad).",
+        ctl_wheel_d = "Hold to open the game's radio wheel (D-pad Left on a gamepad).",
         ctl_pad_vol = "Volume in the wheel",
         ctl_pad_vol_d = "Hold the radio wheel and press LT / RT: tap 5%, hold for a smooth sweep.",
         ctl_pad_tracks = "Next / previous track",
@@ -672,7 +663,7 @@ local TR: { [string]: { [string]: string } } = {
         hair_info_tip = "Tip", hair_info_tip_v = "Long or wavy hair, no hat.",
         hair_info_how = "Status", hair_info_how_v = "Experimental, off by default.",
         help_hdr_about = "About",
-        help_about = "VI Ultimate Radio", help_about_b = "by vzlslvt, v1.1.0. One station for any player on this PC.",
+        help_about = "VI Ultimate Radio", help_about_b = "by vzlslvt, v1.1.1. One station for any player on this PC.",
         help_hdr_sources = "Sources",
         help_browsers = "Browsers", help_browsers_b = "Browser playing SoundCloud, YouTube Music or VK.",
         help_local = "Local", help_local_b = "MP3/FLAC players with Windows media keys: WMP, AIMP, VLC...",
@@ -698,7 +689,7 @@ local TR: { [string]: { [string]: string } } = {
         title = "VI Ultimate Radio",
         tab_menu = "Меню", tab_settings = "Настройки", tab_bass = "Бас", tab_controls = "Управление", tab_help = "Справка", tab_sources = "Источники",
         ui_default = "По умолчанию", ui_higher = "Больше", ui_lower = "Меньше", ui_on = "Вкл", ui_off = "Выкл",
-        author = "Автор", by = "от vzlslvt  -  1.1.0", config_file = "Файл конфигурации", config_path = "plugins/vi_ultimate_radio.toml",
+        author = "Автор", by = "от vzlslvt  -  1.1.1", config_file = "Файл конфигурации", config_path = "plugins/vi_ultimate_radio.toml",
         not_selected = "не выбран", not_running = "не запущено", auto_tag = "[авто]", car_tag = "[в машине]", foot_tag = "[пешком]",
         no_source = "нет источника", idle = "ожидание",
         menu_station = "Станция", menu_source = "Источник", menu_volume = "Громкость", menu_now = "Сейчас играет",
@@ -814,8 +805,10 @@ local TR: { [string]: { [string]: string } } = {
         ctl_boost_d = "Низкочастотная полка +0...+12 дБ с лимитером. 1 дБ за нажатие; удержание повторяет через 0.4 с.",
         ctl_pad_menu = "Меню мода",
         ctl_pad_menu_d = "Открыть или закрыть это меню. Комбинация меняется в «Настройки > Геймпад».",
+        ctl_wheel_kb = "Меню радио",
+        ctl_wheel_kb_d = "Удерживать, чтобы открыть меню радио игры (стрелка влево на клавиатуре).",
         ctl_wheel = "Меню радио",
-        ctl_wheel_d = "Удерживать, чтобы открыть меню радио игры (стрелка влево на клавиатуре, D-pad влево на геймпаде).",
+        ctl_wheel_d = "Удерживать, чтобы открыть меню радио игры (D-pad влево на геймпаде).",
         ctl_pad_vol = "Громкость в меню радио",
         ctl_pad_vol_d = "Удерживать меню радио и нажимать LT / RT: нажатие — 5%, удержание — плавное изменение.",
         ctl_pad_tracks = "Следующий / предыдущий трек",
@@ -837,7 +830,7 @@ local TR: { [string]: { [string]: string } } = {
         hair_info_tip = "Совет", hair_info_tip_v = "Длинные или волнистые волосы, без шапки.",
         hair_info_how = "Статус", hair_info_how_v = "Эксперимент, выключен по умолчанию.",
         help_hdr_about = "О моде",
-        help_about = "О моде", help_about_b = "VI Ultimate Radio от vzlslvt, 1.1.0. Одна станция для любого плеера на ПК.",
+        help_about = "О моде", help_about_b = "VI Ultimate Radio от vzlslvt, 1.1.1. Одна станция для любого плеера на ПК.",
         help_hdr_sources = "Источники",
         help_browsers = "Браузеры", help_browsers_b = "Браузер, где играет SoundCloud, YouTube Music или VK.",
         help_local = "Плееры", help_local_b = "Плееры MP3/FLAC с кнопками Windows: WMP, AIMP, VLC...",
@@ -1054,6 +1047,7 @@ local function build_controls_rows(): { any }
     table.insert(rows, UI.action(T("ctl_vol"), nil, { badge = "Ctrl+Up / Ctrl+Down", desc = T("ctl_vol_d") }))
     table.insert(rows, UI.action(T("ctl_tracks"), nil, { badge = "Ctrl+Right / Ctrl+Left", desc = T("ctl_tracks_d") }))
     table.insert(rows, UI.action(T("ctl_boost"), nil, { badge = "Ctrl+Shift+Up / Ctrl+Shift+Down", desc = T("ctl_boost_d") }))
+    table.insert(rows, UI.action(T("ctl_wheel_kb"), nil, { badge = "Left arrow", desc = T("ctl_wheel_kb_d") }))
     table.insert(rows, UI.header(T("controls_hdr_pad")))
     table.insert(rows, UI.action(T("ctl_pad_menu"), nil, { badge = pad, desc = T("ctl_pad_menu_d") }))
     table.insert(rows, UI.action(T("ctl_wheel"), nil, { badge = "D-pad Left", desc = T("ctl_wheel_d") }))
@@ -1339,7 +1333,7 @@ local BAR_FADE = 0.5
 local WHEEL_HELP_FADE = 0.25
 local volume_bar = {
     value = 100, alpha = 0, show_until = -1, time = 0, wheel_open = false, suppress_until = -1,
-    fading_out = false, fade_from = 0, fade_t = 0,
+    fading_out = false, fade_from = 0, fade_t = 0, last_wheel = 0,
 }
 local wheel_help = { alpha = 0 }
 
@@ -1363,6 +1357,7 @@ end
 local function apply_wheel_event(payload: any)
     if type(payload) ~= "table" then return end
     local open = payload.open == true
+    volume_bar.last_wheel = volume_bar.time
     if volume_bar.wheel_open and not open then
         volume_bar.fading_out = true
         volume_bar.fade_from = volume_bar.alpha
@@ -1557,10 +1552,7 @@ if type(vise) == "table" and type(vise.on_unload) == "function" then
         send({ cmd = "vis", on = false })
         send({ cmd = "hair", on = false })
         if deform_reset ~= nil then deform_reset() end
-        if menu_blocked then
-            set_player_controls(true)
-            menu_blocked = false
-        end
+        menu_blocked = false
         if bass_shake.cam_started and type(vise.native) == "table" and type(vise.native.call) == "function" then
             pcall(vise.native.call, "CAMERA::STOP_SCRIPT_GLOBAL_SHAKING", "b->", true)
         end
@@ -1573,7 +1565,17 @@ send({ cmd = "emit" })
 -- controls window.
 UI.hud(function(dt: number)
     volume_bar.time += dt
-    local bar_on = state.volume_bar ~= false
+    -- Watchdog: Rust re-emits the open state every 500 ms while the radio wheel is held. If the events stop
+    -- arriving (e.g. a broken event bridge), close the bar locally so it can never stay stuck on screen.
+    if volume_bar.wheel_open and volume_bar.time - volume_bar.last_wheel > 1.5 then
+        volume_bar.wheel_open = false
+        volume_bar.fading_out = true
+        volume_bar.fade_from = volume_bar.alpha
+        volume_bar.fade_t = 0
+        if type(vise.log) == "function" then vise.log("hud: volume bar watchdog closed a stale wheel state") end
+    end
+    local menu_open = UI.is_open(page)
+    local bar_on = state.volume_bar ~= false and not menu_open
     if not bar_on then
         volume_bar.alpha = 0
         volume_bar.fading_out = false
@@ -1604,7 +1606,7 @@ UI.hud(function(dt: number)
         end
         Draw.set_alpha(1)
     end
-    local help_on = state.wheel_help ~= false and volume_bar.wheel_open and not UI.is_open(page)
+    local help_on = state.wheel_help ~= false and volume_bar.wheel_open and not menu_open
     if help_on then
         wheel_help.alpha = math.min(1, wheel_help.alpha + dt / WHEEL_HELP_FADE)
     else
@@ -1834,9 +1836,14 @@ local function update_bass_shake(dt: number)
         bass_shake.cam_amp = 0
         return
     end
-    if bass_shake.clock - bass_shake.last_event > 0.35 then
+    if bass_shake.clock - bass_shake.last_event > 0.75 then
         bass_shake.target = 0
         bass_shake.punch_target = 0
+        bass_shake.sub_target = 0
+        bass_shake.kick_target = 0
+        bass_shake.lowmid_target = 0
+        bass_shake.click_target = 0
+        bass_shake.beat_target = 0
     end
     -- Smooth, beat-preserving envelopes: no instant steps from the 20 Hz event stream.
     local cur_rate = if bass_shake.target > bass_shake.cur then 12.0 else 8.0
@@ -1904,11 +1911,12 @@ local function update_bass_shake(dt: number)
     bass_shake.vis_on = false
 end
 
--- Car body deformation from bass: tiny real dents on pristine cosmetic body panels only
--- (bonnet, boot, roof, doors, wings, bumpers вЂ” never engine/mechanical parts or glass), then the
--- ASI pulses the game's deformScale (0x57272B0) with the bass envelope so the panels visibly flex.
--- When the bass stops / the car changes / the feature is turned off, the touched panels are
--- repaired with VEHICLE::_REPAIR_VEHICLE_PART and the scale is restored.
+-- Car body deformation from bass: cosmetic body panels only (bonnet, boot, roof, doors, wings,
+-- bumpers — never engine/mechanical parts or glass). The ASI hooks the game's vehicle deformation
+-- container (0x490AE0) and adds a bass-driven offset to the flagged panel vertices; the game's own
+-- dirty-mask / copy / upload path publishes it to the render mesh. When the bass stops, the car
+-- changes or the feature is turned off, the offsets are removed and the body returns to its exact
+-- original shape.
 local BODY_PANEL_IDS: { [number]: boolean } = {
     [0x659da09b] = true, -- bonnet
     [0xb55e9119] = true, -- boot
@@ -2147,6 +2155,7 @@ vise.on_tick(function(dt: number)
         rebuild_next = hair_ctl.clock + 0.5
     end
     local open = UI.is_open(page)
+    block_menu_input(open)
     menu_clock += dt
     if page ~= nil and page.tab ~= last_page_tab then
         last_page_tab = page.tab
@@ -2160,21 +2169,6 @@ vise.on_tick(function(dt: number)
         if Draw.GAME.max_per_frame ~= cap then Draw.GAME.max_per_frame = cap end
     end
     UI.tick(dt)
-    -- While the F8 page is open the game must not receive gameplay input. Only gameplay control
-    -- hashes are disabled (never the menu families ui_kit reads), and player control is switched
-    -- off once on open / on once on close instead of every frame.
-    if open then
-        if not menu_blocked then
-            local info = set_player_controls(false)
-            menu_blocked = true
-            if type(vise.log) == "function" then vise.log("menu: game controls blocked (" .. info .. ")") end
-        end
-        block_gameplay_controls()
-    elseif menu_blocked then
-        local info = set_player_controls(true)
-        menu_blocked = false
-        if type(vise.log) == "function" then vise.log("menu: game controls restored (" .. info .. ")") end
-    end
     PERF.t += dt
     PERF.n += 1
     if PERF.t >= 2.0 then

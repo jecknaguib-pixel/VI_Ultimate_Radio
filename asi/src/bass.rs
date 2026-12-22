@@ -913,7 +913,7 @@ pub unsafe fn shape_block(blk: &mut [f32; FRAMES * 3], ok: bool) {
     if nb >= 1875 {
         let total = BASS_NS.swap(0, Ordering::Relaxed);
         BASS_BLOCKS.store(0, Ordering::Relaxed);
-        crate::log(&format!("bass: analyze {:.1} us/block ({} blocks, {:.1}% of one core)", total as f64 / nb as f64 / 1000.0, nb, total as f64 / (nb as f64 * BLOCK_DT as f64 * 1e6) * 100.0));
+        crate::log(&format!("bass: analyze {:.1} us/block ({} blocks, {:.2}% of one core)", total as f64 / nb as f64 / 1000.0, nb, total as f64 / (nb as f64 * BLOCK_DT as f64 * 1e9) * 100.0));
     }
 }
 

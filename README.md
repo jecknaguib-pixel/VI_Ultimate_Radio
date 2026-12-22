@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/jecknaguib-pixel/VI_Ultimate_Radio/releases/latest"><img src="https://img.shields.io/github/v/release/jecknaguib-pixel/VI_Ultimate_Radio?style=for-the-badge&label=release&color=ff4fb0" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/version-1.1.0-ff4fb0?style=for-the-badge" alt="Version 1.1.0">
+  <img src="https://img.shields.io/badge/version-1.1.1-ff4fb0?style=for-the-badge" alt="Version 1.1.1">
   <img src="https://img.shields.io/badge/6%20%2F%20VI-1.0.2.1-ffb45e?style=for-the-badge" alt="6 / VI build 1.0.2.1">
   <img src="https://img.shields.io/badge/platform-Windows%20x64-27a9ff?style=for-the-badge" alt="Windows x64">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/jecknaguib-pixel/VI_Ultimate_Radio?style=for-the-badge&color=8b5cf6" alt="MIT License"></a>
@@ -16,16 +16,17 @@
 
 One radio station in **6/VI** for Yandex Music, Spotify, Apple Music, Deezer, Tidal, VK Music, Twitch, Microsoft Edge, Google Chrome, Firefox, Opera, Brave, Yandex Browser, Vivaldi, Windows Media Player, AIMP, foobar2000, MusicBee, VLC, MPC-HC, MPC-BE, PotPlayer, Winamp and custom players — all through one station on the radio wheel. Made by **vzlslvt**.
 
-**1.1.0 is the big bass update.** The station's bass now moves the car itself: cosmetic body panels flex and breathe with the bass in four response groups, the car and camera shake, fast buzz rattles the panels, and a low-shelf bass boost adds weight. A new bass analyzer drives it with sub / kick / low-mid / click envelopes, onset flux and tempo / beat detection, and the **F8** menu has a **Controls** tab plus on-screen radio-wheel hints.
+**1.1.1 is the big bass update.** The station's bass now moves the car itself: cosmetic body panels flex and breathe with the bass in four response groups, the car and camera shake, fast buzz rattles the panels, and a low-shelf bass boost adds weight. A new bass analyzer drives it with sub / kick / low-mid / click envelopes, onset flux and tempo / beat detection, body deformation auto-calibrates to every car, and the **F8** menu has a **Controls** tab plus on-screen radio-wheel hints.
 
-## What's new in 1.1.0
+## What's new in 1.1.1
 
 - **Body deformation from bass** — cosmetic body panels of the player's car (roof, bonnet, boot, doors, wings, bumpers) flex with the bass in four response groups (2 / 4 / 6 / 8 Hz), each driven by its own analyzer band, and return to their exact original shape when the bass stops. Real collision damage is never touched. Toggle and depth are in **F8 → Bass** (default 75%, up to ~2 cm on the roof at 100%).
+- **Per-car auto-calibration** — for every car the mod checks how many panel vertices each group really covers, fills weak or missing groups with a geometry fallback, lifts the strongest vertex to the full target amplitude (capped gain), reroutes the drive of groups a car does not have, and verifies at runtime that each driven group actually moves — all done once per car plus cheap counters in the existing vertex loop, with no FPS cost. The log prints the per-car calibration (`deform weights: ... | roof n=... gain=... peak=...mm`) and per-group movement (`g_moved`, `g_cm`).
 - **New bass analyzer** — fast sub / kick / low-mid / click band envelopes, a short-window STFT with HPSS onset flux, a click trigger that still fires under continuous bass, and tempo / beat detection; events at ~60 Hz, with 0–100 ranges and defaults retuned for it (Threshold 20%, Strength 85%, Fast buzz 60%).
 - **Bass shake system** — vertical car body shake, a secondary camera shake, a frame-rate-adaptive **Fast buzz** layer and **Motion blur** while the camera shakes; **Bass boost** (0…+12 dB with a limiter) in **F8 → Bass** or **Ctrl+Shift+↑ / Ctrl+Shift+↓**.
 - **Redesigned F8 menu** — six tabs (Menu, Settings, Bass, Controls, Help, Sources), English / Русский, short descriptions with **Default** and **Higher / Lower** (or **On / Off**) for every row; long descriptions no longer get clipped.
 - **Controls tab and on-screen hints** — **F8 → Controls** lists every keyboard and gamepad shortcut; a small controls window with keyboard and gamepad columns appears in the radio wheel for new players (switch it off in **Settings → Wheel controls**), and the volume bar can be turned off in **Settings → Volume bar**; the volume bar fades out over 0.5 s after the wheel closes.
-- **Fixes** — frame rate stays smooth with the bass effects active (slow memory checks removed from the hot paths); switching tabs with **E** no longer changes the selected row's value; the browser/player volume is now restored after exiting the game under **Larp More Better** as well; the Cyrillic font atlas is now included in the archive, so Russian works in the F8 menu and hints.
+- **Fixes in 1.1.1** — fixed a rare crash in the deformation handler (an uninitialised container pointer could stop the bass/deformation event stream mid-session, freezing the volume bar and disabling shake/deformation until restart); the **F8** menu now blocks all game control actions (gameplay and frontend, with the same native VISE's own menu uses) so the game receives no input while it is open; the radio wheel works from both the gamepad (D-pad Left) and the keyboard (Left arrow); the volume bar has a watchdog and a 500 ms heartbeat and can no longer stick; the `bass: analyze` CPU metric is fixed; frame rate stays smooth with the bass effects active; switching tabs with **E** no longer changes the selected row's value; the browser/player volume is restored after exiting the game under **Larp More Better** as well; the Cyrillic font atlas is included in the archive, so Russian works in the F8 menu and hints.
 
 ## Bass body deformation
 
@@ -136,7 +137,9 @@ Separate several custom sources with `;`. The player then appears in the **Custo
    - `vi_ultimate_radio_font.png` (Cyrillic font atlas for the Russian menu and hints)
 4. Launch the game through VISE.
 
-**Updating from 1.0.0pr:** replace `plugins/vi_ultimate_radio.asi` and `scripts/vi_ultimate_radio.luau`, and copy `scripts/vi_ultimate_radio_font.png` (Russian text needs it). The new `vi_ultimate_radio.toml` keys (`volume_bar`, `wheel_help`) default to on; copy the new `vi_ultimate_radio.toml` if you want the comments. Your settings and saved volume levels are kept.
+**Updating from 1.1.0:** replace `plugins/vi_ultimate_radio.asi` and `scripts/vi_ultimate_radio.luau`; no new config keys. Your settings and saved volume levels are kept.
+
+**Updating from 1.0.0pr:** replace `plugins/vi_ultimate_radio.asi` and `scripts/vi_ultimate_radio.luau`, and copy `scripts/vi_ultimate_radio_font.png` (Russian text needs it). The new `vi_ultimate_radio.toml` keys (`volume_bar`, `wheel_help`) default to on; copy the new `vi_ultimate_radio.toml` if you want the comments.
 
 **Updating from 0.3.0:** also copy `scripts/vi_ultimate_radio_font.png`; the new `vi_ultimate_radio.toml` keys (`bass_shake`, `bass_motion_blur`, `bass_shake_threshold`, `bass_shake_strength`, `bass_shake_buzz`, `bass_boost_db`, `lang`, `volume_bar`, `wheel_help`) default to on/20/85/60/0/en/on/on even with an old config.
 
