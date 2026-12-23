@@ -396,6 +396,27 @@ static RENDER_SYNC_NEXT: AtomicUsize = AtomicUsize::new(0);
 /// Diagnostics for the render-instance sync hook: site executions and visual-buffer substitutions.
 static RI_CALLS: AtomicU64 = AtomicU64::new(0);
 static RI_HITS: AtomicU64 = AtomicU64::new(0);
+static RI_NO_TGT: AtomicU64 = AtomicU64::new(0);
+static RI_NO_P140: AtomicU64 = AtomicU64::new(0);
+static RI_NO_BUF: AtomicU64 = AtomicU64::new(0);
+static RI_LAST_RBX: AtomicU64 = AtomicU64::new(0);
+static RI_LAST_CTR: AtomicU64 = AtomicU64::new(0);
+/// Diagnostics for the container-side render-part hook (0x491EC0) and the inject entry points.
+static RH_CALLS: AtomicU64 = AtomicU64::new(0);
+static RH_HITS: AtomicU64 = AtomicU64::new(0);
+static INJ_ENTRY: AtomicU64 = AtomicU64::new(0);
+static INJ_OK: AtomicU64 = AtomicU64::new(0);
+static INJ_R_EARLY: AtomicU64 = AtomicU64::new(0);
+static INJ_R_NONE: AtomicU64 = AtomicU64::new(0);
+static INJ_R_VALID: AtomicU64 = AtomicU64::new(0);
+static INJ_R_SCAN: AtomicU64 = AtomicU64::new(0);
+static INJ_R_LAYOUT: AtomicU64 = AtomicU64::new(0);
+static INJ_R_WEIGHTS: AtomicU64 = AtomicU64::new(0);
+/// Target fragment render-node walk: nodes seen, nodes with an instance, instances marked dirty.
+static INST_N: AtomicU64 = AtomicU64::new(0);
+static INST_INST: AtomicU64 = AtomicU64::new(0);
+static INST_MARK: AtomicU64 = AtomicU64::new(0);
+static INST_FRAG: AtomicU64 = AtomicU64::new(0);
 /// Visual suspension heave in metres (signed, sent by Lua in deform_op "susp"), clamped in inject.
 static SUSP_BITS: AtomicU32 = AtomicU32::new(0);
 static ENV_BITS: AtomicU32 = AtomicU32::new(0);
@@ -1759,7 +1780,38 @@ fn is_restore(container: usize) -> bool {
 /// vertices in +0x140 and before the +0xF4 check / dirty mask / vtable+0x18 / copy to +0x150.
 /// No VirtualQuery or allocation in the per-frame path (layout pointers are validated only when
 /// they change; VirtualQuery costs milliseconds in this process).
+/// Walk the target fragment's render-node chain ([container+0x250] = owner, [owner+0x170] =
+/// fragment, [fragment+0x488] = first node, [node+0x478] = next, [node+0x128] = render instance)
+/// and set the instance's "needs refresh" byte (+0x90) so the game's 0x48F230 loop (which runs right
+/// after the container update) calls 0x2699360 for it; our render-sync hook then feeds it our
+/// visual vertices. Purely a request flag the game itself uses; safe if anything is unreadable.
+unsafe fn mark_render_instances(container: usize) {
+    let owner = rq(container + 0x250);
+    if owner == 0 || !crate::probe::readable(owner + 0x170, 8) { return; }
+    let frag = rq(owner + 0x170);
+    if frag == 0 || !crate::probe::readable(frag + 0x490, 8) { return; }
+    INST_FRAG.store(frag as u64, Ordering::Relaxed);
+    let mut node = rq(frag + 0x488);
+    let (mut n, mut ni, mut nm) = (0u64, 0u64, 0u64);
+    while node != 0 && n < 64 && crate::probe::readable(node + 0x480, 8) {
+        let inst = if crate::probe::readable(node + 0x128, 8) { rq(node + 0x128) } else { 0 };
+        if inst != 0 && crate::probe::readable(inst + 0x90, 1) {
+            ni += 1;
+            if rb(inst + 0x90) != 1 {
+                std::ptr::write_volatile((inst + 0x90) as *mut u8, 1);
+                nm += 1;
+            }
+        }
+        n += 1;
+        node = rq(node + 0x478);
+    }
+    INST_N.store(n, Ordering::Relaxed);
+    INST_INST.store(ni, Ordering::Relaxed);
+    INST_MARK.fetch_add(nm, Ordering::Relaxed);
+}
+
 unsafe fn inject_target(container: usize, t0: Instant) {
+    INJ_ENTRY.fetch_add(1, Ordering::Relaxed);
     let now = Instant::now();
     // Read the analyzer snapshot directly (updated on the audio thread every 256-frame block,
     // 187.5 Hz) instead of waiting for the Lua event round trip: the bass reaches the panels on
@@ -1800,11 +1852,12 @@ unsafe fn inject_target(container: usize, t0: Instant) {
             RENDER_BUF_PTR.store(0, Ordering::Release);
             RENDER_P140.store(0, Ordering::Release);
         }
+        INJ_R_EARLY.fetch_add(1, Ordering::Relaxed);
         return;
     }
-    if mesh == 0 || p140 == 0 || nparts == 0 || nparts > 4096 { return; }
+    if mesh == 0 || p140 == 0 || nparts == 0 || nparts > 4096 { INJ_R_NONE.fetch_add(1, Ordering::Relaxed); return; }
     let parts = rq(mesh + 0x30);
-    if parts == 0 { return; }
+    if parts == 0 { INJ_R_NONE.fetch_add(1, Ordering::Relaxed); return; }
     // New or previously unvalidated layout: validate the mesh and the part table BEFORE reading
     // them (VirtualQuery is slow, so this happens only on layout changes / retries, never per frame).
     let states = rq(container + OFF_CONT_STATES);
@@ -1814,6 +1867,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
     if !layout_known && (!crate::probe::readable(mesh, 0x44) || !crate::probe::readable(parts, nparts * 0x16)
         || (states != 0 && !crate::probe::readable(states, nparts))) {
         if st.container == container { st.layout_ok = false; }
+        INJ_R_VALID.fetch_add(1, Ordering::Relaxed);
         return;
     }
     let vlimit = (vcount as usize).min(200_000);
@@ -1843,6 +1897,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
             st.dumped = true;
             crate::log(&format!("deform hook: cont {container:#x} no flagged parts (nparts {nparts}, f4 {f4}, p140 {p140:#x}, p150 {p150:#x}, vcount {vcount}, mesh {mesh:#x}, parts {parts:#x}, {part_summary})"));
         }
+        INJ_R_SCAN.fetch_add(1, Ordering::Relaxed);
         return;
     }
     let same_car = st.container == container && st.mesh == mesh && st.parts_ptr == parts && st.vcount == vcount && st.nparts == nparts;
@@ -1909,7 +1964,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
         st.flagged = st.scan.clone();
     }
     st.layout_ok = p140_ok && p150_ok;
-    if !st.layout_ok { RENDER_BUF_PTR.store(0, Ordering::Release); return; }
+    if !st.layout_ok { RENDER_BUF_PTR.store(0, Ordering::Release); INJ_R_LAYOUT.fetch_add(1, Ordering::Relaxed); return; }
     // Publish the render substitution pointers (p140 first, then the buffer).
     RENDER_P140.store(p140, Ordering::Release);
     RENDER_BUF_PTR.store(st.render_buf.as_mut_ptr() as usize, Ordering::Release);
@@ -1923,6 +1978,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
         let flagged = st.scan.clone();
         if !build_weights(st, p140, maxv, &flagged, &static_n, mesh, parts, nparts) {
             st.active = false;
+            INJ_R_WEIGHTS.fetch_add(1, Ordering::Relaxed);
             return;
         }
     }
@@ -2410,6 +2466,9 @@ unsafe fn inject_target(container: usize, t0: Instant) {
     st.fade_v = st.fade_v.saturating_add(fade_v);
     st.inj_ns += t0.elapsed().as_nanos() as u64;
     st.frame_n = st.frame_n.saturating_add(1);
+    if any_env || st.active {
+        mark_render_instances(container);
+    }
     if st.last_log.elapsed() >= Duration::from_secs(1) {
         let n = st.frame_n.max(1) as u64;
         let inj_us = st.inj_ns / n / 1000;
@@ -2417,8 +2476,8 @@ unsafe fn inject_target(container: usize, t0: Instant) {
         let vq_ms = crate::probe::VQ_NS.swap(0, Ordering::Relaxed) / 1_000_000;
         let mut pm = [0u32; 3];
         for &m in &st.part_mode { pm[(m as usize).min(2)] += 1; }
-        let ri_c = RI_CALLS.swap(0, Ordering::Relaxed);
-        let ri_h = RI_HITS.swap(0, Ordering::Relaxed);
+        let ri_c = RI_CALLS.load(Ordering::Relaxed);
+        let ri_h = RI_HITS.load(Ordering::Relaxed);
         let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} g_moved [{},{},{},{}] g_cm [{:.2},{:.2},{:.2},{:.2}] dirty {dirty_n} heal {} off_cm {:.2} dmg_cut {} dmg_fade {} groups {} static {} f4 {f4:#x} f8 {f8} calls {} forces {} p150 {p150:#x} inj_us {inj_us} vq_ms {vq_ms} vq_n {vq_n} flush {} susp_mm {:.1} ri {}/{} pm [{},{},{}] fgm {}",
             st.ox[0], st.ox[1], st.ox[2], st.ox[3], sat[0], sat[1], sat[2], sat[3], max_a * 100.0,
             st.moved_g[0], st.moved_g[1], st.moved_g[2], st.moved_g[3],
@@ -2435,6 +2494,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
         st.cut_v = 0; st.fade_v = 0;
         st.inj_ns = 0; st.frame_n = 0;
     }
+    INJ_OK.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Remove our per-vertex delta from `ptr` for the touched vertex indices, verifying that the game
@@ -2812,20 +2872,26 @@ extern "system" fn entry_hook(container: usize, a2: usize, a3: usize, a4: usize)
 #[unsafe(naked)]
 unsafe extern "system" fn render_part_entry() {
     core::arch::naked_asm!(
-        "lea rax, [rip + {p140}]",
-        "mov rax, qword ptr [rax]",
-        "cmp rax, qword ptr [rsp + 0x38]",
+        "lea r10, [rip + {calls}]",
+        "inc qword ptr [r10]",
+        "lea r10, [rip + {p140}]",
+        "mov r10, qword ptr [r10]",
+        "cmp r10, qword ptr [rsp + 0x38]",
         "jne 2f",
-        "lea rax, [rip + {buf}]",
-        "mov rax, qword ptr [rax]",
-        "test rax, rax",
+        "lea r10, [rip + {buf}]",
+        "mov r10, qword ptr [r10]",
+        "test r10, r10",
         "jz 2f",
-        "mov qword ptr [rsp + 0x38], rax",
+        "mov qword ptr [rsp + 0x38], r10",
+        "lea r10, [rip + {hits}]",
+        "inc qword ptr [r10]",
         "2:",
-        "lea rax, [rip + {orig}]",
-        "jmp qword ptr [rax]",
+        "lea r10, [rip + {orig}]",
+        "jmp qword ptr [r10]",
+        calls = sym RH_CALLS,
         p140 = sym RENDER_P140,
         buf = sym RENDER_BUF_PTR,
+        hits = sym RH_HITS,
         orig = sym ORIG_RENDER_PART,
     );
 }
@@ -2839,23 +2905,39 @@ unsafe extern "system" fn render_sync_src() {
     core::arch::naked_asm!(
         "lea r11, [rip + {calls}]",
         "inc qword ptr [r11]",
+        "lea r11, [rip + {last_rbx}]",
+        "mov qword ptr [r11], rbx",
+        "lea r11, [rip + {last_ctr}]",
+        "mov r10, qword ptr [rbx + 0x140]",
+        "mov qword ptr [r11], r10",
         "lea r11, [rip + {target}]",
         "cmp qword ptr [r11], rbx",
-        "jne 1f",
+        "jne 2f",
         "lea r11, [rip + {p140}]",
         "mov r11, qword ptr [r11]",
-        "cmp r11, qword ptr [rbx + 0x140]",
-        "jne 1f",
+        "cmp r11, r10",
+        "jne 3f",
         "lea r10, [rip + {buf}]",
         "mov r10, qword ptr [r10]",
         "test r10, r10",
-        "jz 1f",
+        "jz 4f",
         "mov rdx, r10",
         "lea r10, [rip + {hits}]",
         "inc qword ptr [r10]",
         "lea r10, [rip + {next}]",
         "jmp qword ptr [r10]",
-        "1:",
+        "2:",
+        "lea r10, [rip + {no_tgt}]",
+        "inc qword ptr [r10]",
+        "jmp 5f",
+        "3:",
+        "lea r10, [rip + {no_p140}]",
+        "inc qword ptr [r10]",
+        "jmp 5f",
+        "4:",
+        "lea r10, [rip + {no_buf}]",
+        "inc qword ptr [r10]",
+        "5:",
         "lea r10, [rip + {orig}]",
         "jmp qword ptr [r10]",
         calls = sym RI_CALLS,
@@ -2863,6 +2945,11 @@ unsafe extern "system" fn render_sync_src() {
         p140 = sym RENDER_P140,
         buf = sym RENDER_BUF_PTR,
         hits = sym RI_HITS,
+        no_tgt = sym RI_NO_TGT,
+        no_p140 = sym RI_NO_P140,
+        no_buf = sym RI_NO_BUF,
+        last_rbx = sym RI_LAST_RBX,
+        last_ctr = sym RI_LAST_CTR,
         next = sym RENDER_SYNC_NEXT,
         orig = sym ORIG_RENDER_SYNC,
     );
@@ -2888,7 +2975,15 @@ extern "system" fn inject_work(container: usize) {
     let t0 = Instant::now();
     if container == 0 { return; }
     if container == TARGET_CONT.load(Ordering::Relaxed) {
-        let _ = std::panic::catch_unwind(|| unsafe { inject_target(container, t0) });
+        if let Err(e) = std::panic::catch_unwind(|| unsafe { inject_target(container, t0) }) {
+            static PN: AtomicU64 = AtomicU64::new(0);
+            if PN.fetch_add(1, Ordering::Relaxed) < 6 {
+                let msg = if let Some(s) = e.downcast_ref::<&str>() { (*s).to_string() }
+                    else if let Some(s) = e.downcast_ref::<String>() { s.clone() }
+                    else { "unknown".to_string() };
+                crate::log(&format!("deform: PANIC in inject_target(cont {container:#x}): {msg}"));
+            }
+        }
     } else if RESTORE_ANY.load(Ordering::Relaxed) && is_restore(container) {
         let _ = std::panic::catch_unwind(|| unsafe { inject_restore_only(container) });
     }
@@ -2963,6 +3058,23 @@ pub fn teardown() {
     RENDER_SYNC_NEXT.store(0, Ordering::Release);
     RI_CALLS.store(0, Ordering::Relaxed);
     RI_HITS.store(0, Ordering::Relaxed);
+    RI_NO_TGT.store(0, Ordering::Relaxed);
+    RI_NO_P140.store(0, Ordering::Relaxed);
+    RI_NO_BUF.store(0, Ordering::Relaxed);
+    RH_CALLS.store(0, Ordering::Relaxed);
+    RH_HITS.store(0, Ordering::Relaxed);
+    INJ_ENTRY.store(0, Ordering::Relaxed);
+    INJ_OK.store(0, Ordering::Relaxed);
+    INJ_R_EARLY.store(0, Ordering::Relaxed);
+    INJ_R_NONE.store(0, Ordering::Relaxed);
+    INJ_R_VALID.store(0, Ordering::Relaxed);
+    INJ_R_SCAN.store(0, Ordering::Relaxed);
+    INJ_R_LAYOUT.store(0, Ordering::Relaxed);
+    INJ_R_WEIGHTS.store(0, Ordering::Relaxed);
+    INST_N.store(0, Ordering::Relaxed);
+    INST_INST.store(0, Ordering::Relaxed);
+    INST_MARK.store(0, Ordering::Relaxed);
+    INST_FRAG.store(0, Ordering::Relaxed);
     if let Ok(mut guard) = DENT.lock() {
         let st: &mut DentState = &mut guard;
         // A frame caught between inject and strip when the hooks came out: strip its delta best-effort.
@@ -3474,7 +3586,13 @@ pub fn op_cmd(payload: &str) {
             let (ops, f4, vcount) = (rd(container + OFF_CONT_OP_COUNT), f4_load(container), rd(container + 0x14C));
             let op_n = OP_N.swap(0, Ordering::Relaxed).max(1);
             let op_us = OP_NS.swap(0, Ordering::Relaxed) / op_n / 1000;
-            crate::log(&format!("deform op: env {:.2} cont {container:#x} state0 {s0:#x} ops {ops} f4 {f4:#x} vcount {vcount} op_us {op_us} n {}", env, op_n));
+            let g = |a: &AtomicU64| a.load(Ordering::Relaxed);
+            let diag = format!("inj {}/{} e{}/{}/{}/{}/{}/{} rh {}/{} ri {}/{}/nt{}/np{}/nb{} inst {}/{}/{} frag {:#x} rbx {:#x} ctr {:#x} tg {:#x} rp {:#x} buf {:#x}",
+                g(&INJ_ENTRY), g(&INJ_OK), g(&INJ_R_EARLY), g(&INJ_R_NONE), g(&INJ_R_VALID), g(&INJ_R_SCAN), g(&INJ_R_LAYOUT), g(&INJ_R_WEIGHTS),
+                g(&RH_CALLS), g(&RH_HITS), g(&RI_CALLS), g(&RI_HITS), g(&RI_NO_TGT), g(&RI_NO_P140), g(&RI_NO_BUF),
+                g(&INST_N), g(&INST_INST), g(&INST_MARK), g(&INST_FRAG),
+                g(&RI_LAST_RBX), g(&RI_LAST_CTR), TARGET_CONT.load(Ordering::Relaxed), RENDER_P140.load(Ordering::Relaxed), RENDER_BUF_PTR.load(Ordering::Relaxed));
+            crate::log(&format!("deform op: env {:.2} cont {container:#x} state0 {s0:#x} ops {ops} f4 {f4:#x} vcount {vcount} op_us {op_us} n {} | {diag}", env, op_n));
         }
     }
     OP_NS.fetch_add(t_op.elapsed().as_nanos() as u64, Ordering::Relaxed);
