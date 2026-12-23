@@ -91,13 +91,19 @@ const PRO_COLLISION_ENTRY: [u8; 19] = [0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
 const PRO_DAMAGE_SYNC_ENTRY: [u8; 12] = [0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x28];
 /// Prologue of 0x5239BD0: push rbp/r15/r14/r13/r12/rsi/rdi/rbx; sub rsp,0xf8 (19 bytes).
 const PRO_TRANSFORM_ENTRY: [u8; 19] = [0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xf8, 0x00, 0x00, 0x00];
-/// Render-instance sync 0x48F230 (called from 0x52A5B60 right after 0x52A5E00): walks the
-/// fragment's render nodes and calls 0x2699360, which fits per-part pose matrices from the
-/// vertex array (0x52A6D60) and re-skins. It must only ever see the clean +0x140, otherwise our
-/// bass offset is baked into the door/panel pose matrices and the doors swing open.
-/// Prologue: push r15/r14/r13/r12/rsi/rdi/rbp/rbx; sub rsp,0xc8 (19 bytes).
-const FN_RENDER_SYNC: usize = 0x48F230;
-const PRO_RENDER_SYNC_ENTRY: [u8; 19] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xec, 0xc8, 0x00, 0x00, 0x00];
+/// Render node sync 0x2699360 (called from 0x48F230 right after 0x52A5E00 for every render node).
+/// Node type [node+0x78]+0xC: == 1 is the pose-fit branch (calls 0x52A6D60 and writes per-part
+/// pose matrices) and must only see clean +0x140 vertices; any other node uploads the vertex array
+/// built from +0x140 to the renderer and must see our delta. Only the pose-fit nodes are guarded;
+/// wrapping the whole 0x48F230 made the renderer receive clean vertices on every frame.
+const FN_RENDER_NODE: usize = 0x2699360;
+/// Prologue of 0x2699360: push rbp; push r15; push r14 (5 bytes, whole instructions).
+const PRO_RENDER_NODE_ENTRY: [u8; 5] = [0x55, 0x41, 0x57, 0x41, 0x56];
+/// Container follow-up 0x48EC60: calls [container.vtable+0x10] (soft-body / secondary motion) when
+/// the update timer changed. It must not see our temporary delta either.
+const FN_SOFT_COMMIT: usize = 0x48EC60;
+/// Prologue of 0x48EC60: push rsi; sub rsp,0x20 (5 bytes, whole instructions).
+const PRO_SOFT_COMMIT_ENTRY: [u8; 5] = [0x56, 0x48, 0x83, 0xec, 0x20];
 /// Per-fragment deform update 0x52A5B60(fragment): runs 0x52A5E00 (container update) and 0x48F230
 /// (render-instance sync) and the owner/container follow-up. Guarded at both ends: our temporary
 /// +0x140 delta is stripped right after 0x52A5E00 returns (finish_frame) and put back only after
@@ -384,7 +390,8 @@ static ORIG_SOLVE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_COLL: AtomicUsize = AtomicUsize::new(0);
 static ORIG_SYNC: AtomicUsize = AtomicUsize::new(0);
 static ORIG_XFORM: AtomicUsize = AtomicUsize::new(0);
-static ORIG_RENDER_SYNC: AtomicUsize = AtomicUsize::new(0);
+static ORIG_RENDER_NODE: AtomicUsize = AtomicUsize::new(0);
+static ORIG_SOFT_COMMIT: AtomicUsize = AtomicUsize::new(0);
 static ORIG_FRAG_UPDATE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_SCRIPT_TICK: AtomicUsize = AtomicUsize::new(0);
 /// Cached fragment pointer of the target container (container+0x250 owner -> +0x170 fragment),
@@ -393,6 +400,8 @@ static FRAG_PTR: AtomicUsize = AtomicUsize::new(0);
 static FRAG_CONT: AtomicUsize = AtomicUsize::new(0);
 /// Time of the last fragment update (seconds, f64 bits) and the game image base for the ticker.
 static LAST_FRAG_BITS: AtomicU64 = AtomicU64::new(0);
+/// Fragment update calls this second (diagnostic).
+static FRAG_N: AtomicU32 = AtomicU32::new(0);
 static IMAGE_BASE: AtomicUsize = AtomicUsize::new(0);
 static ENV_BITS: AtomicU32 = AtomicU32::new(0);
 static TARGET_CONT: AtomicUsize = AtomicUsize::new(0);
@@ -456,11 +465,18 @@ const RIGID_VAR_MIN: f32 = 0.01;
 /// lid, bonnet) rather than collision damage; below it the fit is ignored and displacement from bind
 /// is capped as damage.
 const ROT_MIN: f32 = 0.08;
-/// Safety limit: the mod never moves a vertex further than this from where the game has it (and a
-/// part whose vertices moved further than this from bind is left completely alone), so a corrupt
-/// fit or an exploded mesh can never teleport vertices. Parts the game destroyed/detached are
-/// detected by their container state byte (state & 7 == 5) and skipped as well.
+/// Safety limit: a part whose vertices moved further than this from bind is left completely alone,
+/// so a corrupt fit or an exploded mesh can never teleport vertices. Parts the game destroyed/
+/// detached are detected by their container state byte (state & 7 == 5) and skipped as well.
 const DETACH_DISP: f32 = 1.50;
+/// Whole-panel motion guard: if the median vertex of a part moved more than this from the bind
+/// pose, the part is not a local dent but a panel the game is moving/opening/detaching (a flapping
+/// hood, boot lid, door, or a heavily shifted collision panel). It is left completely to the game
+/// (no bass delta, no autofix), so the mod never fights the game's physics and tears it off.
+const PART_MOVE_LO: f32 = 0.04;
+/// Auto-fix never corrects a vertex by more than this in one frame. The dent cap itself is
+/// REPAIR_CLAMP (12 cm); a larger correction means a whole panel moved and must not be yanked back.
+const MAX_FIX_OFF: f32 = 0.20;
 /// Deltas below this (0.8 mm) are not worth an upload pass (the game's own mask threshold is 2 mm).
 const UPLOAD_DELTA_EPS: f32 = 0.0008;
 /// Integrity check tolerance at strip (m): the game must not have changed +0x140 between inject and strip.
@@ -606,6 +622,8 @@ struct DentState {
     frame_n: u32,
     /// Solver passes (0x54F43F0) that stripped and re-applied our delta this second (diagnostics).
     sstrip_n: u32,
+    /// Max |+0x150 - +0x140| at the touched vertices right after 0x52A5E00 (0 = copy committed).
+    p150_err: f32,
 }
 static DENT: LazyLock<Mutex<DentState>> = LazyLock::new(|| Mutex::new(DentState {
     container: 0, mesh: 0, parts_ptr: 0, states_ptr: 0, p140: 0, vcount: 0, nparts: 0, layout_ok: false,
@@ -621,7 +639,7 @@ static DENT: LazyLock<Mutex<DentState>> = LazyLock::new(|| Mutex::new(DentState 
     prev_max: 0.0, committed_nonzero: false, committed_touched: 0,
     pending: false, delta_out: false, watch_prev: Vec::new(), watch_ready: false, watch_last: [-10.0; 4], watch_logs: 0, frame_wrote_f4: false, frame_pass: false, frame_quiet: false,
     last_log: Instant::now() - Duration::from_secs(99), last_msg: String::new(),
-    cut_v: 0, fade_v: 0, strip_mismatch: 0, strip_err_mm: 0.0, inj_ns: 0, strip_ns: 0, frame_n: 0, sstrip_n: 0,
+    cut_v: 0, fade_v: 0, strip_mismatch: 0, strip_err_mm: 0.0, inj_ns: 0, strip_ns: 0, frame_n: 0, sstrip_n: 0, p150_err: 0.0,
 }));
 /// Minimum interval between forced dirty-mask/upload passes ([container+0xF4]=1). The game's
 /// render-side container update (vtable+0x18) is expensive, so the deformed vertex array is
@@ -2180,8 +2198,8 @@ unsafe fn inject_target(container: usize, t0: Instant) {
         st.part_xf.clear();
         st.part_rot.clear();
         if st.has_bind && p140 != 0 {
-            // (part idx, mode, state byte, max disp, max radial dev, max displacement variance, rigid angle)
-            let mut diag: Vec<(usize, u8, u8, f32, f32, f32, f32)> = Vec::new();
+            // (part idx, mode, state byte, max disp, max radial dev, max disp variance, rigid angle, median disp)
+            let mut diag: Vec<(usize, u8, u8, f32, f32, f32, f32, f32)> = Vec::new();
             for pass in 0..2 {
                 let list: &[(usize, usize, usize)] = if pass == 0 { &st.flagged } else { &st.extra };
                 for &(pidx, base, cnt) in list {
@@ -2189,7 +2207,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
                     let mut xf = [1.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
                     let mut rot = 0.0f32;
                     let stb = if states != 0 && pidx < 256 { rb(states + pidx) } else { 0xFF };
-                    let (mut d_disp, mut d_rad, mut d_var) = (0.0f32, 0.0f32, 0.0f32);
+                    let (mut d_disp, mut d_rad, mut d_var, mut d_med) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
                     if states != 0 && pidx < 256 && (stb & 7) == 5 {
                         mode = 2;
                     }
@@ -2233,12 +2251,20 @@ unsafe fn inject_target(container: usize, t0: Instant) {
                                 let el = (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt();
                                 if el > max_var { max_var = el; }
                             }
-                            d_disp = max_disp; d_rad = max_rad; d_var = max_var;
+                            let mut dlens: Vec<f32> = dvec.iter().map(|d| (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()).collect();
+                            dlens.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                            let med_disp = dlens[dlens.len() / 2];
+                            d_disp = max_disp; d_rad = max_rad; d_var = max_var; d_med = med_disp;
                             let rigid = max_disp > REPAIR_LO && max_rad < RIGID_TOL && max_var > RIGID_VAR_MIN;
                             if rigid {
                                 mode = 1;
                             } else if max_disp > REPAIR_LO {
                                 if max_disp > DETACH_DISP {
+                                    mode = 2;
+                                } else if med_disp > PART_MOVE_LO {
+                                    // Most of the part moved: the game is moving/opening/detaching it
+                                    // (flapping hood, boot lid, door, shifted collision panel). Leave
+                                    // it completely alone; autofix here would yank it back and tear it off.
                                     mode = 2;
                                 } else {
                                     let (r, t, angle) = rigid_fit(&bv, &cv);
@@ -2264,7 +2290,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
                     st.part_mode.push(mode);
                     st.part_xf.push(xf);
                     st.part_rot.push(rot);
-                    diag.push((pidx, mode, stb, d_disp, d_rad, d_var, rot));
+                    diag.push((pidx, mode, stb, d_disp, d_rad, d_var, rot, d_med));
                 }
             }
             // Diagnostic: log one line whenever a part's mode or container state byte changes.
@@ -2276,15 +2302,15 @@ unsafe fn inject_target(container: usize, t0: Instant) {
                     let prev = st.prev_modes.get(i).copied().unwrap_or((0, 0));
                     let len_changed = st.prev_modes.len() != diag.len();
                     if !len_changed && prev.0 == d.1 && prev.1 == d.2 { continue; }
-                    let (pidx, mode, stb, disp, rad, var, rot) = *d;
+                    let (pidx, mode, stb, disp, rad, var, rot, med) = *d;
                     let fl = if st.parts_ptr != 0 {
                         std::ptr::read_unaligned((st.parts_ptr + pidx * 0x16) as *const u16)
                     } else { 0 };
                     let mf = st.mf_flags.get(pidx).copied().unwrap_or(0);
                     let rec = st.mf_rec.get(pidx).copied().unwrap_or(0xffff);
                     let bas = st.mf_base.get(pidx).copied().unwrap_or(0xffff);
-                    let why = if (stb & 7) == 5 { "state5" } else if mode == 2 { "disp>150cm" } else if mode == 1 { "rigid" } else { "normal" };
-                    s.push_str(&format!(" p{pidx}:m{}->m{} {why} st={stb:#x} disp={:.1}cm rad={:.1}cm var={:.1}cm rot={:.0}deg fl={fl:#x} m20=0x{mf:x}/rec{rec}/base{bas}", prev.0, mode, disp * 100.0, rad * 100.0, var * 100.0, rot.to_degrees()));
+                    let why = if (stb & 7) == 5 { "state5" } else if mode == 2 { if disp > DETACH_DISP { "disp>150cm" } else { "part-moved" } } else if mode == 1 { "rigid" } else { "normal" };
+                    s.push_str(&format!(" p{pidx}:m{}->m{} {why} st={stb:#x} disp={:.1}cm med={:.1}cm rad={:.1}cm var={:.1}cm rot={:.0}deg fl={fl:#x} m20=0x{mf:#x}/rec{rec}/base{bas}", prev.0, mode, disp * 100.0, med * 100.0, rad * 100.0, var * 100.0, rot.to_degrees()));
                 }
                 if !s.is_empty() {
                     crate::log(&format!("deform mode: cont {container:#x} nparts {} |{}", diag.len(), s));
@@ -2373,9 +2399,9 @@ unsafe fn inject_target(container: usize, t0: Instant) {
                 let total = [final_pos[0] - cur[0], final_pos[1] - cur[1], final_pos[2] - cur[2]];
                 let off = (total[0] * total[0] + total[1] * total[1] + total[2] * total[2]).sqrt();
                 if !off.is_finite() || off <= 1e-5 { continue; }
-                // Never teleport a vertex far away from where the game has it (corrupt fit / exploded
-                // mesh guard): leave the game's value untouched instead.
-                if off > DETACH_DISP { continue; }
+                // Never teleport a vertex: a correction larger than MAX_FIX_OFF means a whole panel
+                // moved (corrupt fit / flapping hood / detached part) and must be left to the game.
+                if off > DETACH_DISP || off > MAX_FIX_OFF { continue; }
                 let Some(nw) = add_delta(cur, total) else { continue; };
                 write_v3(pv, nw);
                 st.frame_delta[v] = total;
@@ -2494,16 +2520,17 @@ unsafe fn inject_target(container: usize, t0: Instant) {
         let vq_n = crate::probe::VQ_N.swap(0, Ordering::Relaxed);
         let vq_ms = crate::probe::VQ_NS.swap(0, Ordering::Relaxed) / 1_000_000;
         let gs = [GSTRIP_N[0].swap(0, Ordering::Relaxed), GSTRIP_N[1].swap(0, Ordering::Relaxed),
-            GSTRIP_N[2].swap(0, Ordering::Relaxed), GSTRIP_N[3].swap(0, Ordering::Relaxed)];
+            GSTRIP_N[2].swap(0, Ordering::Relaxed), GSTRIP_N[3].swap(0, Ordering::Relaxed),
+            GSTRIP_N[4].swap(0, Ordering::Relaxed), GSTRIP_N[5].swap(0, Ordering::Relaxed)];
         let mut pm = [0u32; 3];
         for &m in &st.part_mode { pm[(m as usize).min(2)] += 1; }
-        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} g_moved [{},{},{},{}] g_cm [{:.2},{:.2},{:.2},{:.2}] dirty {dirty_n} heal {} off_cm {:.2} dmg_cut {} dmg_fade {} groups {} static {} f4 {f4:#x} f8 {f8} calls {} forces {} p150 {p150:#x} inj_us {inj_us} str_us {str_us} strip_mis {} strip_mm {:.2} vq_ms {vq_ms} vq_n {vq_n} sstrip {} gs [{},{},{},{}] pm [{},{},{}] fgm {}",
+        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} g_moved [{},{},{},{}] g_cm [{:.2},{:.2},{:.2},{:.2}] dirty {dirty_n} heal {} off_cm {:.2} dmg_cut {} dmg_fade {} groups {} static {} f4 {f4:#x} f8 {f8} calls {} forces {} p150 {p150:#x} inj_us {inj_us} str_us {str_us} strip_mis {} strip_mm {:.2} vq_ms {vq_ms} vq_n {vq_n} sstrip {} gs [{},{},{},{},{},{}] pm [{},{},{}] fgm {} fr {} p150mm {:.1}",
             st.ox[0], st.ox[1], st.ox[2], st.ox[3], sat[0], sat[1], sat[2], sat[3], max_a * 100.0,
             st.moved_g[0], st.moved_g[1], st.moved_g[2], st.moved_g[3],
             st.max_g[0] * 100.0, st.max_g[1] * 100.0, st.max_g[2] * 100.0, st.max_g[3] * 100.0,
             heal_n, max_off * 100.0, st.cut_v, st.fade_v, st.groups, st.static_parts, st.calls, st.forces,
-            st.strip_mismatch, st.strip_err_mm, st.sstrip_n, gs[0], gs[1], gs[2], gs[3],
-            pm[0], pm[1], pm[2], if fg_on { 1 } else { 0 });
+            st.strip_mismatch, st.strip_err_mm, st.sstrip_n, gs[0], gs[1], gs[2], gs[3], gs[4], gs[5],
+            pm[0], pm[1], pm[2], if fg_on { 1 } else { 0 }, FRAG_N.swap(0, Ordering::Relaxed), st.p150_err * 1000.0);
         if st.last_msg != msg {
             st.last_log = Instant::now();
             st.last_msg = msg.clone();
@@ -2513,7 +2540,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
         st.moved_g = [0; 4]; st.max_g = [0.0; 4];
         st.cut_v = 0; st.fade_v = 0;
         st.strip_mismatch = 0; st.strip_err_mm = 0.0;
-        st.sstrip_n = 0;
+        st.sstrip_n = 0; st.p150_err = 0.0;
         st.inj_ns = 0; st.strip_ns = 0; st.frame_n = 0;
     }
 }
@@ -2657,6 +2684,24 @@ unsafe fn finish_frame(container: usize) {
         st.glass_set = false;
     }
     if st.container != container || !st.pending { return; }
+    // Diagnostic: right after 0x52A5E00 returned, +0x150 should equal +0x140 on the vertices we
+    // touched (the game's mask/copy committed our delta). A non-zero value means the commit path
+    // was skipped or the game overwrote the work copy.
+    if st.layout_ok && st.p140 != 0 && !st.touched.is_empty() {
+        let p150 = rq(container + OFF_CONT_VERT_DONE);
+        if p150 != 0 {
+            let mut mx = 0.0f32;
+            for &v in st.touched.iter().take(256) {
+                if v >= st.frame_delta.len() { continue; }
+                let a = read_v3(p150 + v * 0x10);
+                let b = read_v3(st.p140 + v * 0x10);
+                if !a[0].is_finite() || !b[0].is_finite() { continue; }
+                let d = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+                if d.is_finite() && d > mx { mx = d; }
+            }
+            if mx > st.p150_err { st.p150_err = mx; }
+        }
+    }
     // Checkpoint "postupdate": our delta is still in +0x140 (subtract it in the watch); anything
     // moved here was changed by the mask / vtable+0x18 / copy step of 0x52A5E00 or game code
     // running during our delta window.
@@ -2788,8 +2833,9 @@ unsafe fn guard_call(orig_atomic: &AtomicUsize, a: usize, b: usize, c: usize, d:
     }
 }
 
-/// Per-guard strip counters: [0x54F43F0 solver, 0x238170 collision, 0x1C84EA0 sync, 0x5239BD0 transform, 0x48F230 render sync].
-static GSTRIP_N: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
+/// Per-guard strip counters: [0x54F43F0 solver, 0x238170 collision, 0x1C84EA0 sync, 0x5239BD0 transform,
+/// 0x2699360 pose-fit render node, 0x48EC60 container soft-body follow-up].
+static GSTRIP_N: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
 /// Secondary solver pass 0x54F43F0: 0x52A6380 (damage) + 0x52A68F0 (records) + 0x490AE0.
 extern "system" fn guard_solve(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_SOLVE, a, b, c, d, 0) } }
 /// Collision damage handler 0x238170: applies deform ops directly into +0x140 (0x52A84C0).
@@ -2798,8 +2844,30 @@ extern "system" fn guard_collision(a: usize, b: usize, c: usize, d: usize) { uns
 extern "system" fn guard_damage_sync(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_SYNC, a, b, c, d, 2) } }
 /// Transform pass 0x5239BD0: 0x490AE0 moves +0x140 by the records.
 extern "system" fn guard_transform(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_XFORM, a, b, c, d, 3) } }
-/// Render-instance sync 0x48F230: pose fitting / re-skinning must see the clean vertex array.
-extern "system" fn guard_render_sync(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_RENDER_SYNC, a, b, c, d, 4) } }
+/// Container follow-up 0x48EC60: soft-body / secondary motion must see the clean vertex array.
+extern "system" fn guard_soft_commit(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_SOFT_COMMIT, a, b, c, d, 5) } }
+/// Render node sync 0x2699360 (called from 0x48F230 for every render node).
+/// Node type is `[node+0x78]+0xC`: == 1 is the skinned pose-fit branch (calls 0x52A6D60 and bakes
+/// per-part pose matrices from the cached vertex buffer) -> it must only see clean vertices, so the
+/// temporary delta is stripped around it. Any other node is the vertex-upload branch: it builds the
+/// render vertex array from container+0x140 and uploads it when it differs from its cached copy, so
+/// it MUST see the deformed vertices - otherwise the deformation is never uploaded/shown (this was
+/// the stationary-invisible bug: wrapping all of 0x48F230 fed the renderer clean vertices).
+extern "system" fn render_node_hook(a: usize, b: usize, c: usize, d: usize) {
+    let is_pose = if a == 0 { false } else {
+        let md = unsafe { rq(a + 0x78) };
+        md != 0 && unsafe { rd(md + 0xc) } == 1
+    };
+    if is_pose {
+        unsafe { guard_call(&ORIG_RENDER_NODE, a, b, c, d, 4) };
+    } else {
+        let orig = ORIG_RENDER_NODE.load(Ordering::SeqCst);
+        if orig != 0 {
+            let f: unsafe extern "system" fn(usize, usize, usize, usize) = unsafe { std::mem::transmute(orig) };
+            unsafe { f(a, b, c, d) };
+        }
+    }
+}
 
 /// Diagnostic: log the first distinct non-target deformation containers seen after the target car's
 /// weights are known (to find other vehicle fragments, e.g. a separate glass mesh).
@@ -2966,6 +3034,7 @@ extern "system" fn inject_work(container: usize) {
 /// logged as [fragend] was made by 0x48F230 (render-instance pose fitting), 0x14002EB40 (owner
 /// update) or 0x48EC60 (container follow-up) inside the rest of the fragment update.
 extern "system" fn frag_update_hook(a: usize, b: usize, c: usize, d: usize) {
+    FRAG_N.fetch_add(1, Ordering::Relaxed);
     let orig = ORIG_FRAG_UPDATE.load(Ordering::SeqCst);
     if orig != 0 {
         let f: unsafe extern "system" fn(usize, usize, usize, usize) = unsafe { std::mem::transmute(orig) };
@@ -3011,12 +3080,13 @@ pub unsafe fn install(image: usize) -> Result<(), String> {
     // Guard hooks for the other +0x140 entry points. They are installed last so undo_detours
     // removes them first. Each is optional for the bass flex itself (the main hooks work without
     // it), so a failure is only logged.
-    let guards: [(&str, usize, &[u8], usize, &AtomicUsize); 5] = [
+    let guards: [(&str, usize, &[u8], usize, &AtomicUsize); 6] = [
         ("0x54F43F0", FN_SOLVE_PASS, &PRO_SOLVE_ENTRY, guard_solve as *const () as usize, &ORIG_SOLVE),
         ("0x238170", FN_COLLISION_HANDLER, &PRO_COLLISION_ENTRY, guard_collision as *const () as usize, &ORIG_COLL),
         ("0x1C84EA0", FN_DAMAGE_SYNC, &PRO_DAMAGE_SYNC_ENTRY, guard_damage_sync as *const () as usize, &ORIG_SYNC),
         ("0x5239BD0", FN_TRANSFORM_PASS, &PRO_TRANSFORM_ENTRY, guard_transform as *const () as usize, &ORIG_XFORM),
-        ("0x48F230", FN_RENDER_SYNC, &PRO_RENDER_SYNC_ENTRY, guard_render_sync as *const () as usize, &ORIG_RENDER_SYNC),
+        ("0x2699360", FN_RENDER_NODE, &PRO_RENDER_NODE_ENTRY, render_node_hook as *const () as usize, &ORIG_RENDER_NODE),
+        ("0x48EC60", FN_SOFT_COMMIT, &PRO_SOFT_COMMIT_ENTRY, guard_soft_commit as *const () as usize, &ORIG_SOFT_COMMIT),
     ];
     let mut guards_ok = 0u32;
     for (name, rva, pro, f, orig) in guards {
@@ -3037,7 +3107,7 @@ pub unsafe fn install(image: usize) -> Result<(), String> {
     let fg_fix = crate::source::config_bool("bass_fg_fix", true);
     FG_FIX_ON.store(fg_fix, Ordering::Relaxed);
     INSTALLED.store(true, Ordering::SeqCst);
-    crate::log(&format!("deform: container update hooks installed at 0x52A5E00 entry / +0x1B4 (upload every {up} ms), +0x140 guards: {guards_ok}/5, FG profile: {}", if fg_fix { "auto (bass_fg_fix=true)" } else { "off (bass_fg_fix=false)" }));
+    crate::log(&format!("deform: container update hooks installed at 0x52A5E00 entry / +0x1B4 (upload every {up} ms), +0x140 guards: {guards_ok}/6 (render node upload sees delta, pose fit and soft body see clean), FG profile: {}", if fg_fix { "auto (bass_fg_fix=true)" } else { "off (bass_fg_fix=false)" }));
     Ok(())
 }
 
