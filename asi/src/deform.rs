@@ -104,6 +104,11 @@ const PRO_RENDER_NODE_ENTRY: [u8; 5] = [0x55, 0x41, 0x57, 0x41, 0x56];
 const FN_SOFT_COMMIT: usize = 0x48EC60;
 /// Prologue of 0x48EC60: push rsi; sub rsp,0x20 (5 bytes, whole instructions).
 const PRO_SOFT_COMMIT_ENTRY: [u8; 5] = [0x56, 0x48, 0x83, 0xec, 0x20];
+/// Owner/fragment follow-up 0x2EB40(render_owner, 1, 0), called from 0x52A5B60 after 0x48F230:
+/// it must only ever see clean +0x140 vertices, so our delta is stripped around it as well.
+const FN_OWNER_UPDATE: usize = 0x2EB40;
+/// Prologue of 0x2EB40: push rbp/r15/r14/r13/r12/rsi/rdi/rbx; sub rsp,0x348 (19 bytes).
+const PRO_OWNER_UPDATE_ENTRY: [u8; 19] = [0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x48, 0x03, 0x00, 0x00];
 /// Per-fragment deform update 0x52A5B60(fragment): runs 0x52A5E00 (container update) and 0x48F230
 /// (render-instance sync) and the owner/container follow-up. Guarded at both ends: our temporary
 /// +0x140 delta is stripped right after 0x52A5E00 returns (finish_frame) and put back only after
@@ -392,6 +397,7 @@ static ORIG_SYNC: AtomicUsize = AtomicUsize::new(0);
 static ORIG_XFORM: AtomicUsize = AtomicUsize::new(0);
 static ORIG_RENDER_NODE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_SOFT_COMMIT: AtomicUsize = AtomicUsize::new(0);
+static ORIG_OWNER_UPDATE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_FRAG_UPDATE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_SCRIPT_TICK: AtomicUsize = AtomicUsize::new(0);
 /// Cached fragment pointer of the target container (container+0x250 owner -> +0x170 fragment),
@@ -2521,15 +2527,16 @@ unsafe fn inject_target(container: usize, t0: Instant) {
         let vq_ms = crate::probe::VQ_NS.swap(0, Ordering::Relaxed) / 1_000_000;
         let gs = [GSTRIP_N[0].swap(0, Ordering::Relaxed), GSTRIP_N[1].swap(0, Ordering::Relaxed),
             GSTRIP_N[2].swap(0, Ordering::Relaxed), GSTRIP_N[3].swap(0, Ordering::Relaxed),
-            GSTRIP_N[4].swap(0, Ordering::Relaxed), GSTRIP_N[5].swap(0, Ordering::Relaxed)];
+            GSTRIP_N[4].swap(0, Ordering::Relaxed), GSTRIP_N[5].swap(0, Ordering::Relaxed),
+            GSTRIP_N[6].swap(0, Ordering::Relaxed)];
         let mut pm = [0u32; 3];
         for &m in &st.part_mode { pm[(m as usize).min(2)] += 1; }
-        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} g_moved [{},{},{},{}] g_cm [{:.2},{:.2},{:.2},{:.2}] dirty {dirty_n} heal {} off_cm {:.2} dmg_cut {} dmg_fade {} groups {} static {} f4 {f4:#x} f8 {f8} calls {} forces {} p150 {p150:#x} inj_us {inj_us} str_us {str_us} strip_mis {} strip_mm {:.2} vq_ms {vq_ms} vq_n {vq_n} sstrip {} gs [{},{},{},{},{},{}] pm [{},{},{}] fgm {} fr {} p150mm {:.1}",
+        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} g_moved [{},{},{},{}] g_cm [{:.2},{:.2},{:.2},{:.2}] dirty {dirty_n} heal {} off_cm {:.2} dmg_cut {} dmg_fade {} groups {} static {} f4 {f4:#x} f8 {f8} calls {} forces {} p150 {p150:#x} inj_us {inj_us} str_us {str_us} strip_mis {} strip_mm {:.2} vq_ms {vq_ms} vq_n {vq_n} sstrip {} gs [{},{},{},{},{},{},{}] pm [{},{},{}] fgm {} fr {} p150mm {:.1}",
             st.ox[0], st.ox[1], st.ox[2], st.ox[3], sat[0], sat[1], sat[2], sat[3], max_a * 100.0,
             st.moved_g[0], st.moved_g[1], st.moved_g[2], st.moved_g[3],
             st.max_g[0] * 100.0, st.max_g[1] * 100.0, st.max_g[2] * 100.0, st.max_g[3] * 100.0,
             heal_n, max_off * 100.0, st.cut_v, st.fade_v, st.groups, st.static_parts, st.calls, st.forces,
-            st.strip_mismatch, st.strip_err_mm, st.sstrip_n, gs[0], gs[1], gs[2], gs[3], gs[4], gs[5],
+            st.strip_mismatch, st.strip_err_mm, st.sstrip_n, gs[0], gs[1], gs[2], gs[3], gs[4], gs[5], gs[6],
             pm[0], pm[1], pm[2], if fg_on { 1 } else { 0 }, FRAG_N.swap(0, Ordering::Relaxed), st.p150_err * 1000.0);
         if st.last_msg != msg {
             st.last_log = Instant::now();
@@ -2834,8 +2841,8 @@ unsafe fn guard_call(orig_atomic: &AtomicUsize, a: usize, b: usize, c: usize, d:
 }
 
 /// Per-guard strip counters: [0x54F43F0 solver, 0x238170 collision, 0x1C84EA0 sync, 0x5239BD0 transform,
-/// 0x2699360 pose-fit render node, 0x48EC60 container soft-body follow-up].
-static GSTRIP_N: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
+/// 0x2699360 pose-fit render node, 0x48EC60 container soft-body follow-up, 0x2EB40 owner update].
+static GSTRIP_N: [AtomicU32; 7] = [const { AtomicU32::new(0) }; 7];
 /// Secondary solver pass 0x54F43F0: 0x52A6380 (damage) + 0x52A68F0 (records) + 0x490AE0.
 extern "system" fn guard_solve(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_SOLVE, a, b, c, d, 0) } }
 /// Collision damage handler 0x238170: applies deform ops directly into +0x140 (0x52A84C0).
@@ -2846,6 +2853,8 @@ extern "system" fn guard_damage_sync(a: usize, b: usize, c: usize, d: usize) { u
 extern "system" fn guard_transform(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_XFORM, a, b, c, d, 3) } }
 /// Container follow-up 0x48EC60: soft-body / secondary motion must see the clean vertex array.
 extern "system" fn guard_soft_commit(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_SOFT_COMMIT, a, b, c, d, 5) } }
+/// Owner/fragment follow-up 0x2EB40: must see the clean vertex array.
+extern "system" fn guard_owner_update(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_OWNER_UPDATE, a, b, c, d, 6) } }
 /// Render node sync 0x2699360 (called from 0x48F230 for every render node).
 /// Node type is `[node+0x78]+0xC`: == 1 is the skinned pose-fit branch (calls 0x52A6D60 and bakes
 /// per-part pose matrices from the cached vertex buffer) -> it must only see clean vertices, so the
@@ -3052,6 +3061,23 @@ extern "system" fn frag_update_hook(a: usize, b: usize, c: usize, d: usize) {
                     watch_check(st, st.p140, "fragend", st.container, false);
                 }
             }
+            // The whole fragment update is done: remove our delta from +0x140 before returning
+            // to 0x9E1C40, so the post-update node/owner calls and the next frame's damage /
+            // transform-record / solver steps only ever see the clean game geometry. Without this
+            // anything that modified +0x140 after our inject made strip_previous leave the stale
+            // delta in place and 0x52A6380/0x52A68F0/0x490AE0 baked it into the persistent part
+            // transforms (doors slowly opened / stuck). +0x150 already holds the committed copy.
+            if st.pending && st.container != 0 && st.p140 != 0 && !st.touched.is_empty() {
+                let touched = std::mem::take(&mut st.touched);
+                let (max_err, bad) = strip_vertices_at(st.p140, &touched, &mut st.frame_delta, &st.last_written);
+                st.touched = touched;
+                st.touched.clear();
+                st.strip_mismatch = st.strip_mismatch.saturating_add(bad);
+                if max_err * 1000.0 > st.strip_err_mm { st.strip_err_mm = max_err * 1000.0; }
+                st.pending = false;
+                let c = st.container;
+                let _ = PENDING_CONT.compare_exchange(c, 0, Ordering::AcqRel, Ordering::Relaxed);
+            }
         }
     });
 }
@@ -3080,13 +3106,14 @@ pub unsafe fn install(image: usize) -> Result<(), String> {
     // Guard hooks for the other +0x140 entry points. They are installed last so undo_detours
     // removes them first. Each is optional for the bass flex itself (the main hooks work without
     // it), so a failure is only logged.
-    let guards: [(&str, usize, &[u8], usize, &AtomicUsize); 6] = [
+    let guards: [(&str, usize, &[u8], usize, &AtomicUsize); 7] = [
         ("0x54F43F0", FN_SOLVE_PASS, &PRO_SOLVE_ENTRY, guard_solve as *const () as usize, &ORIG_SOLVE),
         ("0x238170", FN_COLLISION_HANDLER, &PRO_COLLISION_ENTRY, guard_collision as *const () as usize, &ORIG_COLL),
         ("0x1C84EA0", FN_DAMAGE_SYNC, &PRO_DAMAGE_SYNC_ENTRY, guard_damage_sync as *const () as usize, &ORIG_SYNC),
         ("0x5239BD0", FN_TRANSFORM_PASS, &PRO_TRANSFORM_ENTRY, guard_transform as *const () as usize, &ORIG_XFORM),
         ("0x2699360", FN_RENDER_NODE, &PRO_RENDER_NODE_ENTRY, render_node_hook as *const () as usize, &ORIG_RENDER_NODE),
         ("0x48EC60", FN_SOFT_COMMIT, &PRO_SOFT_COMMIT_ENTRY, guard_soft_commit as *const () as usize, &ORIG_SOFT_COMMIT),
+        ("0x2EB40", FN_OWNER_UPDATE, &PRO_OWNER_UPDATE_ENTRY, guard_owner_update as *const () as usize, &ORIG_OWNER_UPDATE),
     ];
     let mut guards_ok = 0u32;
     for (name, rva, pro, f, orig) in guards {
@@ -3107,7 +3134,7 @@ pub unsafe fn install(image: usize) -> Result<(), String> {
     let fg_fix = crate::source::config_bool("bass_fg_fix", true);
     FG_FIX_ON.store(fg_fix, Ordering::Relaxed);
     INSTALLED.store(true, Ordering::SeqCst);
-    crate::log(&format!("deform: container update hooks installed at 0x52A5E00 entry / +0x1B4 (upload every {up} ms), +0x140 guards: {guards_ok}/6 (render node upload sees delta, pose fit and soft body see clean), FG profile: {}", if fg_fix { "auto (bass_fg_fix=true)" } else { "off (bass_fg_fix=false)" }));
+    crate::log(&format!("deform: container update hooks installed at 0x52A5E00 entry / +0x1B4 (upload every {up} ms), +0x140 guards: {guards_ok}/7 (render node upload sees delta; pose fit, soft body and owner update see clean), FG profile: {}", if fg_fix { "auto (bass_fg_fix=true)" } else { "off (bass_fg_fix=false)" }));
     Ok(())
 }
 
