@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/jecknaguib-pixel/VI_Ultimate_Radio/releases/latest"><img src="https://img.shields.io/github/v/release/jecknaguib-pixel/VI_Ultimate_Radio?style=for-the-badge&label=release&color=ff4fb0" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/version-1.1.3-ff4fb0?style=for-the-badge" alt="Version 1.1.3">
+  <img src="https://img.shields.io/badge/version-1.1.4-ff4fb0?style=for-the-badge" alt="Version 1.1.4">
   <img src="https://img.shields.io/badge/6%20%2F%20VI-1.0.2.1-ffb45e?style=for-the-badge" alt="6 / VI build 1.0.2.1">
   <img src="https://img.shields.io/badge/platform-Windows%20x64-27a9ff?style=for-the-badge" alt="Windows x64">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/jecknaguib-pixel/VI_Ultimate_Radio?style=for-the-badge&color=8b5cf6" alt="MIT License"></a>
@@ -16,7 +16,7 @@
 
 One radio station in **6/VI** — **VZLSLVT RADIO** — for Yandex Music, Spotify, Apple Music, Deezer, Tidal, VK Music, Twitch, browsers, local players and custom players, all through one station on the radio wheel. Made by **vzlslvt**.
 
-> **Setup is done in the F8 menu** (gamepad: **LB + D-pad Up**). The mod needs tuning for your music taste: start with **Threshold**, **Strength**, **Fast buzz**, **Deform %** and **Bass boost** in **F8 → Bass** — every row shows its default and what Higher / Lower changes. Language, volume, hints and sources are in **F8 → Settings / Sources**.
+> **Setup is done in the F8 menu** (gamepad: **LB + D-pad Up**). The mod needs tuning for your music taste: start with **Threshold**, **Strength**, **Fast buzz**, **Deform %** and **Bass boost** in **F8 → Bass** — every row has a short hint with its default. Language, volume, hints and sources are in **F8 → Settings / Sources**.
 
 Discord: **eazelin** — questions, bug reports and suggestions.
 
@@ -60,8 +60,9 @@ The volume bar appears with the radio wheel and fades out over 0.5 s after it cl
 - **Browsers:** Microsoft Edge (`edge`), Google Chrome (`chrome`), Firefox (`firefox`), Opera (`opera`), Brave (`brave`), Yandex Browser (`yandexbrowser`), Vivaldi (`vivaldi`) — any web player works through its browser.
 - **Local players:** Windows Media Player (`wmp`), AIMP (`aimp`), foobar2000 (`foobar`), MusicBee (`musicbee`), VLC (`vlc`), MPC-HC (`mpc-hc`), MPC-BE (`mpc-be`), PotPlayer (`potplayer`), Winamp (`winamp`).
 - **Custom players:** add `custom_sources = "id|Label|exe.exe|smtc-fragment"` in `vi_ultimate_radio.toml` (separate several with `;`).
+- **Any running app:** **F8 → Sources → Any running app...** lists running programs with a window or sound — pick the one that is playing, even if the player is not in the list. Its sound goes through the station; play/pause/skip buttons work only when the app has a Windows media session.
 
-A source picked in **F8** is saved to `source` and used on the next launches; desktop apps and local players are auto-launched if needed (browsers are never auto-launched). **Auto** uses `source_order` / `autostart_source`.
+A source picked in **F8** is saved to `source` and used on the next launches; desktop apps and local players are auto-launched if needed (browsers and a picked process are never auto-launched). **Auto** uses `source_order` / `autostart_source`.
 
 ## Installation
 

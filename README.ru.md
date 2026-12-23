@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/jecknaguib-pixel/VI_Ultimate_Radio/releases/latest"><img src="https://img.shields.io/github/v/release/jecknaguib-pixel/VI_Ultimate_Radio?style=for-the-badge&label=release&color=ff4fb0" alt="Последний релиз"></a>
-  <img src="https://img.shields.io/badge/version-1.1.3-ff4fb0?style=for-the-badge" alt="Версия 1.1.3">
+  <img src="https://img.shields.io/badge/version-1.1.4-ff4fb0?style=for-the-badge" alt="Версия 1.1.4">
   <img src="https://img.shields.io/badge/6%20%2F%20VI-1.0.2.1-ffb45e?style=for-the-badge" alt="6 / VI сборка 1.0.2.1">
   <img src="https://img.shields.io/badge/platform-Windows%20x64-27a9ff?style=for-the-badge" alt="Windows x64">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/jecknaguib-pixel/VI_Ultimate_Radio?style=for-the-badge&color=8b5cf6" alt="Лицензия MIT"></a>
@@ -16,7 +16,7 @@
 
 Одна станция на радио в **6/VI** — **VZLSLVT RADIO** — для Яндекс Музыки, Spotify, Apple Music, Deezer, Tidal, VK Музыки, Twitch, браузеров, локальных и своих плееров; всё через одну станцию на колесе радио. Автор — **vzlslvt**.
 
-> **Настройка — в меню F8** (на геймпаде: **LB + D-pad Up**). Мод нужно подстроить под свой музыкальный вкус: начни с **Порога**, **Силы**, **Дребезга**, **Деформации, %** и **Бас-буста** в **F8 → Бас** — у каждой строки указано значение по умолчанию и что меняют «Больше / Меньше». Язык, громкость, подсказки и источники — в **F8 → Настройки / Источники**.
+> **Настройка — в меню F8** (на геймпаде: **LB + D-pad Up**). Мод нужно подстроить под свой музыкальный вкус: начни с **Порога**, **Силы**, **Дребезга**, **Деформации, %** и **Бас-буста** в **F8 → Бас** — у каждой строки короткая подсказка со значением по умолчанию. Язык, громкость, подсказки и источники — в **F8 → Настройки / Источники**.
 
 Discord: **eazelin** — вопросы, баг-репорты и предложения.
 
@@ -60,8 +60,9 @@ Discord: **eazelin** — вопросы, баг-репорты и предлож
 - **Браузеры:** Microsoft Edge (`edge`), Google Chrome (`chrome`), Firefox (`firefox`), Opera (`opera`), Brave (`brave`), Яндекс Браузер (`yandexbrowser`), Vivaldi (`vivaldi`) — любой веб-плеер работает через свой браузер.
 - **Локальные плееры:** Windows Media Player (`wmp`), AIMP (`aimp`), foobar2000 (`foobar`), MusicBee (`musicbee`), VLC (`vlc`), MPC-HC (`mpc-hc`), MPC-BE (`mpc-be`), PotPlayer (`potplayer`), Winamp (`winamp`).
 - **Свои плееры:** добавь `custom_sources = "id|Название|exe.exe|smtc-фрагмент"` в `vi_ultimate_radio.toml` (несколько — через `;`).
+- **Любая запущенная программа:** **F8 → Источники → Любая запущенная программа...** показывает запущенные программы с окном или звуком — выбери ту, что играет, даже если плеера нет в списке. Её звук идёт через станцию; кнопки паузы и переключения работают, только если у программы есть медиасессия Windows.
 
-Выбранный в **F8** источник сохраняется в `source` и используется при следующих запусках; десктопные приложения и локальные плееры запускаются автоматически при необходимости (браузеры — никогда). **Авто** использует `source_order` / `autostart_source`.
+Выбранный в **F8** источник сохраняется в `source` и используется при следующих запусках; десктопные приложения и локальные плееры запускаются автоматически при необходимости (браузеры и выбранная программа — никогда). **Авто** использует `source_order` / `autostart_source`.
 
 ## Установка
 

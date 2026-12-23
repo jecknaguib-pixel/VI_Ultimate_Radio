@@ -40,6 +40,9 @@ local state = {
     debug_log = false,
     lang = "en",
     sources = {},
+    procs = {},
+    procs_sig = "",
+    procs_open = false,
 }
 
 local CYR_FONT = {
@@ -469,13 +472,26 @@ end
 
 local T: (string, any) -> string = nil
 
+-- Cuts a UTF-8 string to max_chars characters (the utf8 library is not available in VISE Luau).
+local function cut_utf8(s: string, max_chars: number): string
+    local n, i, len = 0, 1, #s
+    while i <= len do
+        local b = string.byte(s, i)
+        local step = if b < 0x80 then 1 elseif b < 0xE0 then 2 elseif b < 0xF0 then 3 else 4
+        n += 1
+        if n > max_chars then return string.sub(s, 1, i - 1) .. "…" end
+        i += step
+    end
+    return s
+end
+
 local function now_line(): string
     if state.title == nil or state.title == "" then
         local label = if state.label ~= nil and state.label ~= "" then state.label else (if T ~= nil then T("no_source") else "no source")
         return label .. " (" .. (state.status or (if T ~= nil then T("idle") else "idle")) .. ")"
     end
     local artist = if state.artist ~= nil and state.artist ~= "" then " - " .. state.artist else ""
-    return state.title .. artist
+    return cut_utf8(state.title .. artist, 36)
 end
 
 local function help_topic(label: string, body: string): any
@@ -522,64 +538,74 @@ local TR: { [string]: { [string]: string } } = {
         title = "VI Ultimate Radio",
         tab_menu = "Menu", tab_settings = "Settings", tab_bass = "Bass", tab_controls = "Controls", tab_help = "Help", tab_sources = "Sources",
         ui_default = "Default", ui_higher = "Higher", ui_lower = "Lower", ui_on = "On", ui_off = "Off",
-        author = "Author", by = "by vzlslvt  -  1.1.3", config_file = "Config file", config_path = "plugins/vi_ultimate_radio.toml",
-        not_selected = "not selected", not_running = "not running", auto_tag = "[auto]", car_tag = "[car]", foot_tag = "[on foot]",
+        author = "Author", by = "by vzlslvt  -  1.1.4", config_file = "Config file", config_path = "plugins/vi_ultimate_radio.toml",
+        not_selected = "not selected", not_running = "off", auto_tag = "[auto]", car_tag = "[car]", foot_tag = "[on foot]",
         no_source = "no source", idle = "idle",
         menu_station = "Station", menu_source = "Source", menu_volume = "Volume", menu_now = "Now playing",
         menu_transport = "Transport", menu_play = "Play", menu_pause = "Pause", menu_next = "Next", menu_prev = "Previous",
-        menu_play_d = "Resume playback in the selected player.",
-        menu_pause_d = "Pause playback in the selected player.",
-        menu_next_d = "Next track. Keys: Ctrl+Right; pad: wheel + B.",
-        menu_prev_d = "Previous track. Keys: Ctrl+Left; pad: wheel + X.",
+        menu_play_d = "Resume playback.",
+        menu_pause_d = "Pause playback.",
+        menu_next_d = "Next track. Ctrl+Right, wheel + B.",
+        menu_prev_d = "Previous track. Ctrl+Left, wheel + X.",
         menu_choose_source = "Choose source...",
         menu_choose_source_d = "Open the Sources tab.",
         menu_launch = "Launch player",
         menu_launch_d = "Launch or focus the selected player.",
         menu_settings_hdr = "Settings",
         menu_bass = "Bass settings...",
-        menu_bass_d = "Shake, buzz, blur, boost and body deformation.",
+        menu_bass_d = "Shake, buzz, blur, boost, deformation.",
         menu_controls = "Controls...",
-        menu_controls_d = "Show all mod controls: keyboard and gamepad.",
+        menu_controls_d = "Keyboard and gamepad controls.",
         menu_hair = "Hair settings...",
         menu_hair_d = "Experimental hair effect near the car.",
         menu_all = "All settings...",
-        menu_all_d = "Hotkeys, volumes, language and diagnostics.",
+        menu_all_d = "Hotkeys, volume, language, diagnostics.",
         menu_language = "Language: %s",
-        menu_language_d = "Switch English / Русский. Saved to config.",
-        src_current = "Current", src_auto = "Auto - follow active player",
-        src_auto_d = "Pick whichever player is playing.",
-        src_use = "Use %s for this station.",
-        group_desktop = "Desktop apps", group_browser = "Browsers", group_local = "Local players", group_custom = "Custom players",
+        menu_language_d = "English / Русский, saved to config.",
+        src_current = "Current", src_auto = "Auto",
+        src_auto_d = "Follow the active player.",
+        src_use = "Use %s.",
+        src_any = "Any running app",
+        src_any_d = "Pick a running program as the source.",
+        procs_hdr = "Running apps",
+        procs_back = "Back",
+        procs_back_d = "Back to the source list.",
+        procs_refresh = "Refresh",
+        procs_refresh_d = "Look for running apps again.",
+        procs_empty = "Nothing found",
+        procs_sound = "sound",
+        procs_pick = "Use as source.",
+        group_desktop = "Desktop apps", group_browser = "Browsers", group_local = "Local players", group_custom = "Custom players", group_process = "Picked app",
         set_lang = "Language / Язык",
-        set_lang_d = "Menu language.\nDefault: English.\nEnglish / Русский.",
+        set_lang_d = "Menu language. Default: English.",
         set_autostart = "Autostart",
-        set_autostart_d = "Start the selected player with the game.",
+        set_autostart_d = "Start with the game. Default: On.",
         set_autostart_on = "launches automatically.",
         set_autostart_off = "start it manually.",
         set_pause = "Pause on start",
-        set_pause_d = "Pause a player that was playing before the game.",
+        set_pause_d = "Pause at start. Default: On.",
         set_pause_on = "music waits for the station.",
         set_pause_off = "keeps playing outside the station.",
         set_key = "Menu key",
-        set_key_d = "Menu hotkey.\nDefault: F8.\nOFF disables it.",
+        set_key_d = "Menu key. Default: F8.",
         set_pad = "Menu pad",
-        set_pad_d = "Gamepad combo.\nDefault: LB+DPAD_UP.\nOFF disables it.",
+        set_pad_d = "Menu pad. Default: LB+DPAD_UP.",
         set_vol_hdr = "Station volume",
         set_vol_car = "In car, %",
-        set_vol_car_d = "Volume of all radios in your car.",
+        set_vol_car_d = "Car radio volume. Default: 100%.",
         set_vol_car_up = "louder in the car.",
         set_vol_car_down = "quieter; 0% mutes them.",
         set_vol_foot = "On foot, %",
-        set_vol_foot_d = "Station volume outside a car.",
+        set_vol_foot_d = "On foot volume. Default: 100%.",
         set_vol_foot_up = "louder on foot.",
         set_vol_foot_down = "quieter; 0% mutes.",
         set_hud_hdr = "On-screen hints",
         set_volbar = "Volume bar",
-        set_volbar_d = "Thin volume bar under the track name.",
+        set_volbar_d = "Bar under the track. Default: On.",
         set_volbar_on = "bar shows while the radio wheel is open.",
         set_volbar_off = "bar is hidden.",
         set_wheel_help = "Wheel controls",
-        set_wheel_help_d = "Small controls window in the radio wheel.",
+        set_wheel_help_d = "Wheel controls window. Default: On.",
         set_wheel_help_on = "controls window is shown.",
         set_wheel_help_off = "controls window is hidden.",
         set_bass_hdr = "Bass",
@@ -587,65 +613,65 @@ local TR: { [string]: { [string]: string } } = {
         set_bass_d = "Open the Bass tab: shake, buzz, boost and deformation.",
         set_diag_hdr = "Diagnostics",
         set_log = "Debug log",
-        set_log_d = "Write diagnostic data to the logs.",
+        set_log_d = "Extra debug log lines. Default: Off.",
         set_log_on = "diagnostics in the log.",
         set_log_off = "no extra log lines.",
         bass_hdr_shake = "Bass shake",
         bass_shake = "Bass shake",
-        bass_shake_d = "Shake car body and camera from the station's bass.",
+        bass_shake_d = "Shake from bass. Default: On.",
         bass_shake_on = "body and camera shake with bass.",
         bass_shake_off = "no shake.",
         bass_thr = "Threshold, %",
-        bass_thr_d = "Bass level where the shake starts.",
+        bass_thr_d = "Shake start level. Default: 20%.",
         bass_thr_up = "only loud bass shakes (calmer).",
         bass_thr_down = "shakes at quieter bass (sensitive).",
         bass_str = "Strength, %",
-        bass_str_d = "Shake strength at full bass.",
+        bass_str_d = "Shake strength. Default: 85%.",
         bass_str_up = "stronger shake (max 100%).",
         bass_str_down = "weaker; 0% turns it off.",
         bass_buzz = "Fast buzz, %",
-        bass_buzz_d = "Fast body/panel buzz over the shake.",
+        bass_buzz_d = "Fast panel buzz. Default: 60%.",
         bass_buzz_up = "more frequent and stronger.",
         bass_buzz_down = "smoother; 0% turns it off.",
         bass_blur = "Motion blur",
-        bass_blur_d = "Game motion blur while the camera shakes.",
+        bass_blur_d = "Blur while shaking. Default: On.",
         bass_blur_on = "camera motion smears naturally.",
         bass_blur_off = "no motion blur.",
         bass_boost_hdr = "Bass boost",
         bass_boost = "Bass boost, dB",
-        bass_boost_d = "Low-shelf boost with a limiter.",
+        bass_boost_d = "Low-shelf boost + limiter. Default: 0 dB.",
         bass_boost_up = "more low end, up to +12 dB.",
         bass_boost_down = "less boost; 0 dB = off.",
         bass_boost_keys = "Boost hotkeys", bass_boost_keys_v = "Ctrl+Shift+Up / Down",
         bass_deform_hdr = "Body deformation",
         bass_deform = "Body deform",
-        bass_deform_d = "Body panels flex with the bass.",
+        bass_deform_d = "Panels flex with bass. Default: On.",
         bass_deform_on = "roof, bonnet, doors breathe.",
         bass_deform_off = "body stays rigid.",
         bass_deform_str = "Deform, %",
-        bass_deform_str_d = "How deep the panels flex.",
+        bass_deform_str_d = "Panel flex depth. Default: 75%.",
         bass_deform_str_up = "deeper, up to ~2 cm at 100%.",
         bass_deform_str_down = "subtler; 0% turns it off.",
         controls_hdr_keys = "Keyboard",
         controls_hdr_pad = "Gamepad",
         ctl_menu = "Mod menu",
-        ctl_menu_d = "Open or close this menu. The key is set in Settings > Menu key.",
+        ctl_menu_d = "Open or close this menu.",
         ctl_vol = "Station volume",
-        ctl_vol_d = "Tap: 5% step. Hold 0.5 s: smooth sweep, 0-100 in 2.5 s.",
-        ctl_tracks = "Next / previous track",
-        ctl_tracks_d = "Skip to the next or previous song of the station.",
+        ctl_vol_d = "Tap: 5%. Hold: smooth sweep.",
+        ctl_tracks = "Next / prev track",
+        ctl_tracks_d = "Next or previous song.",
         ctl_boost = "Bass boost",
-        ctl_boost_d = "Low-shelf boost +0...+12 dB with a limiter. 1 dB per tap; hold 0.4 s to repeat.",
+        ctl_boost_d = "Low-shelf +0..+12 dB; hold repeats.",
         ctl_pad_menu = "Mod menu",
-        ctl_pad_menu_d = "Open or close this menu. The combo is set in Settings > Menu pad.",
+        ctl_pad_menu_d = "Open or close this menu.",
         ctl_wheel_kb = "Radio wheel",
-        ctl_wheel_kb_d = "Hold to open the game's radio wheel (Left arrow on a keyboard).",
+        ctl_wheel_kb_d = "Hold to open the radio wheel.",
         ctl_wheel = "Radio wheel",
-        ctl_wheel_d = "Hold to open the game's radio wheel (D-pad Left on a gamepad).",
-        ctl_pad_vol = "Volume in the wheel",
-        ctl_pad_vol_d = "Hold the radio wheel and press LT / RT: tap 5%, hold for a smooth sweep.",
-        ctl_pad_tracks = "Next / previous track",
-        ctl_pad_tracks_d = "Hold the radio wheel and press B (next) or X (previous). Circle / Square on a DualSense.",
+        ctl_wheel_d = "Hold to open the radio wheel.",
+        ctl_pad_vol = "Wheel volume",
+        ctl_pad_vol_d = "Wheel + LT/RT: 5% per tap, hold sweeps.",
+        ctl_pad_tracks = "Next / prev track",
+        ctl_pad_tracks_d = "Wheel + B / X: next / previous song.",
         wheel_title = "VI Ultimate Radio", wheel_vol = "Volume", wheel_track = "Track", wheel_menu = "Mod menu",
         wheel_plus = "Wheel + ",
         hair_hdr = "Hair effect (experimental)",
@@ -663,12 +689,13 @@ local TR: { [string]: { [string]: string } } = {
         hair_info_tip = "Tip", hair_info_tip_v = "Long or wavy hair, no hat.",
         hair_info_how = "Status", hair_info_how_v = "Experimental, off by default.",
         help_hdr_about = "About",
-        help_about = "VI Ultimate Radio", help_about_b = "by vzlslvt, v1.1.3. One station for any player on this PC.",
+        help_about = "About", help_about_b = "by vzlslvt, v1.1.4. One station for any player on this PC.",
         help_hdr_sources = "Sources",
         help_browsers = "Browsers", help_browsers_b = "Browser playing SoundCloud, YouTube Music or VK.",
         help_local = "Local", help_local_b = "MP3/FLAC players with Windows media keys: WMP, AIMP, VLC...",
         help_auto = "Auto", help_auto_b = "Follows the active media session.",
         help_custom = "Custom", help_custom_b = "custom_sources in TOML: id|Label|exe|smtc-id.",
+        help_anyproc = "Any running app", help_anyproc_b = "F8 > Sources > Any running app: pick a playing program.",
         help_hdr_controls = "Controls",
         help_menu = "Menu", help_menu_b = "Press %s or %s to open this menu.",
         help_skip = "Skip", help_skip_b = "Ctrl+Right / Ctrl+Left; pad: wheel + B / X.",
@@ -689,130 +716,140 @@ local TR: { [string]: { [string]: string } } = {
         title = "VI Ultimate Radio",
         tab_menu = "Меню", tab_settings = "Настройки", tab_bass = "Бас", tab_controls = "Управление", tab_help = "Справка", tab_sources = "Источники",
         ui_default = "По умолчанию", ui_higher = "Больше", ui_lower = "Меньше", ui_on = "Вкл", ui_off = "Выкл",
-        author = "Автор", by = "от vzlslvt  -  1.1.3", config_file = "Файл конфигурации", config_path = "plugins/vi_ultimate_radio.toml",
-        not_selected = "не выбран", not_running = "не запущено", auto_tag = "[авто]", car_tag = "[в машине]", foot_tag = "[пешком]",
+        author = "Автор", by = "от vzlslvt  -  1.1.4", config_file = "Файл конфигурации", config_path = "plugins/vi_ultimate_radio.toml",
+        not_selected = "не выбран", not_running = "выкл", auto_tag = "[авто]", car_tag = "[в машине]", foot_tag = "[пешком]",
         no_source = "нет источника", idle = "ожидание",
         menu_station = "Станция", menu_source = "Источник", menu_volume = "Громкость", menu_now = "Сейчас играет",
         menu_transport = "Управление", menu_play = "Играть", menu_pause = "Пауза", menu_next = "Следующий", menu_prev = "Предыдущий",
-        menu_play_d = "Продолжить воспроизведение в выбранном плеере.",
-        menu_pause_d = "Поставить воспроизведение на паузу.",
-        menu_next_d = "Следующий трек. Ctrl+Right; геймпад: колесо + B.",
-        menu_prev_d = "Предыдущий трек. Ctrl+Left; геймпад: колесо + X.",
+        menu_play_d = "Продолжить воспроизведение.",
+        menu_pause_d = "Пауза.",
+        menu_next_d = "Следующий трек. Ctrl+Right, колесо + B.",
+        menu_prev_d = "Предыдущий трек. Ctrl+Left, колесо + X.",
         menu_choose_source = "Выбрать источник...",
         menu_choose_source_d = "Открыть вкладку «Источники».",
         menu_launch = "Запустить плеер",
-        menu_launch_d = "Запустить выбранный плеер или развернуть окно.",
+        menu_launch_d = "Запустить плеер или развернуть окно.",
         menu_settings_hdr = "Настройки",
         menu_bass = "Настройки баса...",
-        menu_bass_d = "Тряска, дребезг, размытие, буст и деформация.",
+        menu_bass_d = "Тряска, дребезг, размытие, буст, кузов.",
         menu_controls = "Управление...",
-        menu_controls_d = "Показать всё управление модом: клавиатура и геймпад.",
+        menu_controls_d = "Управление: клавиатура и геймпад.",
         menu_hair = "Настройки волос...",
         menu_hair_d = "Экспериментальный эффект волос у машины.",
         menu_all = "Все настройки...",
-        menu_all_d = "Клавиши, громкость, язык и диагностика.",
+        menu_all_d = "Клавиши, громкость, язык, диагностика.",
         menu_language = "Язык: %s",
-        menu_language_d = "Переключить English / Русский. Сохраняется в конфиг.",
-        src_current = "Текущий", src_auto = "Авто - активный плеер",
-        src_auto_d = "Выбирать плеер, который сейчас играет.",
-        src_use = "Использовать %s для станции.",
-        group_desktop = "Приложения", group_browser = "Браузеры", group_local = "Локальные", group_custom = "Свои плееры",
+        menu_language_d = "English / Русский, сохраняется.",
+        src_current = "Текущий", src_auto = "Авто",
+        src_auto_d = "Следовать за активным плеером.",
+        src_use = "Источник: %s.",
+        src_any = "Любая программа",
+        src_any_d = "Выбрать запущенную программу как источник.",
+        procs_hdr = "Запущенные программы",
+        procs_back = "Назад",
+        procs_back_d = "Назад к списку источников.",
+        procs_refresh = "Обновить",
+        procs_refresh_d = "Найти программы заново.",
+        procs_empty = "Ничего не найдено",
+        procs_sound = "звук",
+        procs_pick = "Сделать источником.",
+        group_desktop = "Приложения", group_browser = "Браузеры", group_local = "Локальные", group_custom = "Свои плееры", group_process = "Своя программа",
         set_lang = "Язык / Language",
-        set_lang_d = "Язык меню.\nПо умолчанию: English.\nEnglish / Русский.",
+        set_lang_d = "Язык меню (English).",
         set_autostart = "Автозапуск",
-        set_autostart_d = "Запуск плеера вместе с игрой.",
+        set_autostart_d = "Запуск с игрой (Вкл).",
         set_autostart_on = "запускается сам.",
         set_autostart_off = "запуск вручную.",
-        set_pause = "Пауза при старте",
-        set_pause_d = "Пауза плеера, игравшего до старта игры.",
+        set_pause = "Пауза",
+        set_pause_d = "Пауза при старте (Вкл).",
         set_pause_on = "музыка ждёт станцию.",
         set_pause_off = "играет сама по себе.",
-        set_key = "Клавиша меню",
-        set_key_d = "Клавиша меню.\nПо умолчанию: F8.\nOFF — отключить.",
+        set_key = "Клавиша",
+        set_key_d = "Клавиша меню (F8).",
         set_pad = "Геймпад",
-        set_pad_d = "Комбинация геймпада.\nПо умолчанию: LB+DPAD_UP.\nOFF — отключить.",
+        set_pad_d = "Геймпад (LB+DPAD_UP).",
         set_vol_hdr = "Громкость станции",
         set_vol_car = "В машине, %",
-        set_vol_car_d = "Громкость всех радио в машине.",
+        set_vol_car_d = "Радио в машине (100%).",
         set_vol_car_up = "громче в машине.",
         set_vol_car_down = "тише; 0% — без звука.",
         set_vol_foot = "Пешком, %",
-        set_vol_foot_d = "Громкость станции пешком.",
+        set_vol_foot_d = "Пешком (100%).",
         set_vol_foot_up = "громче пешком.",
         set_vol_foot_down = "тише; 0% — без звука.",
-        set_hud_hdr = "Подсказки на экране",
-        set_volbar = "Полоса громкости",
-        set_volbar_d = "Тонкая полоса громкости под названием трека.",
+        set_hud_hdr = "Подсказки",
+        set_volbar = "Полоса звука",
+        set_volbar_d = "Полоса под треком (Вкл).",
         set_volbar_on = "полоска видна при открытом меню радио.",
         set_volbar_off = "полоска скрыта.",
-        set_wheel_help = "Окно управления",
-        set_wheel_help_d = "Маленькое окно с управлением в меню радио.",
+        set_wheel_help = "Окно колеса",
+        set_wheel_help_d = "Окно на колесе (Вкл).",
         set_wheel_help_on = "окно с управлением показывается.",
         set_wheel_help_off = "окно с управлением скрыто.",
         set_bass_hdr = "Бас",
         set_bass = "Тряска и усиление баса",
         set_bass_d = "Открыть вкладку «Бас»: тряска, дребезг, буст и деформация.",
         set_diag_hdr = "Диагностика",
-        set_log = "Логи отладки",
-        set_log_d = "Подробные логи для отладки.",
+        set_log = "Логи",
+        set_log_d = "Логи отладки (Выкл).",
         set_log_on = "диагностика в логе.",
         set_log_off = "без лишних записей.",
         bass_hdr_shake = "Тряска от баса",
         bass_shake = "Тряска от баса",
-        bass_shake_d = "Тряска кузова и камеры от баса.",
+        bass_shake_d = "Тряска от баса (Вкл).",
         bass_shake_on = "кузов и камера трясутся.",
         bass_shake_off = "тряски нет.",
         bass_thr = "Порог, %",
-        bass_thr_d = "С какого баса начинается тряска.",
+        bass_thr_d = "Порог тряски (20%).",
         bass_thr_up = "реже, нужен громкий бас.",
         bass_thr_down = "чаще, чувствительнее.",
         bass_str = "Сила, %",
-        bass_str_d = "Сила тряски на полном басе.",
+        bass_str_d = "Сила тряски (85%).",
         bass_str_up = "сильнее, до 100%.",
         bass_str_down = "слабее; 0% — выкл.",
         bass_buzz = "Дребезг, %",
-        bass_buzz_d = "Дребезг кузова поверх тряски.",
+        bass_buzz_d = "Дребезг (60%).",
         bass_buzz_up = "чаще и сильнее.",
         bass_buzz_down = "плавнее; 0% — выкл.",
         bass_blur = "Размытие",
-        bass_blur_d = "Игровое размытие камеры при тряске.",
+        bass_blur_d = "Размытие камеры (Вкл).",
         bass_blur_on = "камера смазывается от движения.",
         bass_blur_off = "без размытия.",
         bass_boost_hdr = "Усиление баса",
         bass_boost = "Бас-буст, дБ",
-        bass_boost_d = "Низкочастотный буст с лимитером.",
+        bass_boost_d = "Буст баса (0 дБ).",
         bass_boost_up = "больше низа, до +12 дБ.",
         bass_boost_down = "меньше; 0 дБ — выкл.",
         bass_boost_keys = "Горячие клавиши буста", bass_boost_keys_v = "Ctrl+Shift+Up / Down",
         bass_deform_hdr = "Деформация кузова",
         bass_deform = "Деформация",
-        bass_deform_d = "Панели кузова гнутся от баса.",
+        bass_deform_d = "Деформация кузова (Вкл).",
         bass_deform_on = "крыша, капот, двери «дышат».",
         bass_deform_off = "кузов остаётся жёстким.",
         bass_deform_str = "Деформация, %",
-        bass_deform_str_d = "Глубина прогиба панелей.",
+        bass_deform_str_d = "Глубина прогиба (75%).",
         bass_deform_str_up = "глубже, до ~2 см на 100%.",
         bass_deform_str_down = "слабее; 0% — выкл.",
         controls_hdr_keys = "Клавиатура",
         controls_hdr_pad = "Геймпад",
         ctl_menu = "Меню мода",
-        ctl_menu_d = "Открыть или закрыть это меню. Клавиша меняется в «Настройки > Клавиша меню».",
-        ctl_vol = "Громкость станции",
-        ctl_vol_d = "Нажатие: шаг 5%. Удержание 0.5 с: плавное изменение 0-100 за 2.5 с.",
-        ctl_tracks = "Следующий / предыдущий трек",
-        ctl_tracks_d = "Переключить трек станции вперёд или назад.",
+        ctl_menu_d = "Открыть или закрыть меню.",
+        ctl_vol = "Громкость",
+        ctl_vol_d = "Нажатие: 5%. Удержание: плавно.",
+        ctl_tracks = "Треки",
+        ctl_tracks_d = "Трек вперёд или назад.",
         ctl_boost = "Бас-буст",
-        ctl_boost_d = "Низкочастотная полка +0...+12 дБ с лимитером. 1 дБ за нажатие; удержание повторяет через 0.4 с.",
+        ctl_boost_d = "Полка +0..+12 дБ. Удержание повторяет.",
         ctl_pad_menu = "Меню мода",
-        ctl_pad_menu_d = "Открыть или закрыть это меню. Комбинация меняется в «Настройки > Геймпад».",
+        ctl_pad_menu_d = "Открыть или закрыть меню.",
         ctl_wheel_kb = "Меню радио",
-        ctl_wheel_kb_d = "Удерживать, чтобы открыть меню радио игры (стрелка влево на клавиатуре).",
+        ctl_wheel_kb_d = "Удерживать: меню радио игры.",
         ctl_wheel = "Меню радио",
-        ctl_wheel_d = "Удерживать, чтобы открыть меню радио игры (D-pad влево на геймпаде).",
-        ctl_pad_vol = "Громкость в меню радио",
-        ctl_pad_vol_d = "Удерживать меню радио и нажимать LT / RT: нажатие — 5%, удержание — плавное изменение.",
-        ctl_pad_tracks = "Следующий / предыдущий трек",
-        ctl_pad_tracks_d = "Удерживать меню радио и нажать B (следующий) или X (предыдущий). Circle / Square на DualSense.",
+        ctl_wheel_d = "Удерживать: меню радио игры.",
+        ctl_pad_vol = "Громкость колеса",
+        ctl_pad_vol_d = "Меню радио + LT/RT: 5% за нажатие.",
+        ctl_pad_tracks = "Треки",
+        ctl_pad_tracks_d = "Меню радио + B / X: треки.",
         wheel_title = "VI Ultimate Radio", wheel_vol = "Громкость", wheel_track = "Трек", wheel_menu = "Меню мода",
         wheel_plus = "Колесо + ",
         hair_hdr = "Эффект волос (экспериментально)",
@@ -830,12 +867,13 @@ local TR: { [string]: { [string]: string } } = {
         hair_info_tip = "Совет", hair_info_tip_v = "Длинные или волнистые волосы, без шапки.",
         hair_info_how = "Статус", hair_info_how_v = "Эксперимент, выключен по умолчанию.",
         help_hdr_about = "О моде",
-        help_about = "О моде", help_about_b = "VI Ultimate Radio от vzlslvt, 1.1.3. Одна станция для любого плеера на ПК.",
+        help_about = "О моде", help_about_b = "VI Ultimate Radio от vzlslvt, 1.1.4. Одна станция для любого плеера на ПК.",
         help_hdr_sources = "Источники",
         help_browsers = "Браузеры", help_browsers_b = "Браузер, где играет SoundCloud, YouTube Music или VK.",
         help_local = "Плееры", help_local_b = "Плееры MP3/FLAC с кнопками Windows: WMP, AIMP, VLC...",
         help_auto = "Авто", help_auto_b = "Следует за активным плеером.",
         help_custom = "Свой", help_custom_b = "custom_sources в TOML: id|Название|exe|smtc-id.",
+        help_anyproc = "Любая программа", help_anyproc_b = "F8 > Источники > Любая программа: выбери играющую программу.",
         help_hdr_controls = "Управление",
         help_menu = "Меню", help_menu_b = "Нажми %s или %s, чтобы открыть меню.",
         help_skip = "Треки", help_skip_b = "Ctrl+Right / Ctrl+Left; геймпад: колесо + B / X.",
@@ -867,13 +905,14 @@ T = function(key: string, ...: any): string
     return s
 end
 
-local function tip_slider(desc: string, def: string, up: string, down: string): string
-    return desc .. "\n" .. T("ui_default") .. ": " .. def .. "\n" .. T("ui_higher") .. ": " .. up .. "\n" .. T("ui_lower") .. ": " .. down
+-- The F8 page draws one sprite per glyph and the game allows 400 sprites a frame: every row keeps a
+-- single short line (default included), so the description is never cut off halfway.
+local function tip_slider(desc: string, _def: string, _up: string, _down: string): string
+    return desc
 end
 
-local function tip_toggle(desc: string, def_on: boolean, on_txt: string, off_txt: string): string
-    return desc .. "\n" .. T("ui_default") .. ": " .. (if def_on then T("ui_on") else T("ui_off"))
-        .. "\n" .. T("ui_on") .. ": " .. on_txt .. "\n" .. T("ui_off") .. ": " .. off_txt
+local function tip_toggle(desc: string, _def_on: boolean, _on_txt: string, _off_txt: string): string
+    return desc
 end
 
 -- E (next tab) also fires the game's own "right" menu action, so switching tabs would change the
@@ -950,9 +989,37 @@ end
 
 local function build_sources_rows(): { any }
     local rows: { any } = {}
+    if state.procs_open then
+        table.insert(rows, UI.action(T("procs_back"), function()
+            state.procs_open = false
+            rebuild()
+        end, { desc = T("procs_back_d") }))
+        table.insert(rows, UI.action(T("procs_refresh"), function()
+            send({ cmd = "procs" })
+        end, { desc = T("procs_refresh_d") }))
+        local procs = state.procs or {}
+        if #procs == 0 then
+            table.insert(rows, UI.info(T("procs_hdr"), T("procs_empty")))
+        end
+        for _, p in ipairs(procs) do
+            local mark = if p.current then " *" else ""
+            table.insert(rows, UI.action((p.label or p.exe or "?") .. mark, function()
+                send({ cmd = "select_proc", pid = tostring(p.pid) })
+                state.procs_open = false
+                rebuild_pending = true
+                rebuild_next = 0
+            end))
+        end
+        return rows
+    end
     table.insert(rows, UI.action(T("src_auto"), function()
         send({ cmd = "select", source = "auto" })
     end, { desc = T("src_auto_d") }))
+    table.insert(rows, UI.action(T("src_any"), function()
+        state.procs_open = true
+        send({ cmd = "procs" })
+        rebuild()
+    end, { desc = T("src_any_d") }))
     for _, s in ipairs(state.sources or {}) do
         local mark = if s.current then "  *" else ""
         local status = if s.running then "" else ("  (" .. T("not_running") .. ")")
@@ -1044,9 +1111,9 @@ local function build_controls_rows(): { any }
     local pad = state.pad or "LB+DPAD_UP"
     table.insert(rows, UI.header(T("controls_hdr_keys")))
     table.insert(rows, UI.action(T("ctl_menu"), nil, { badge = hotkey, desc = T("ctl_menu_d") }))
-    table.insert(rows, UI.action(T("ctl_vol"), nil, { badge = "Ctrl+Up / Ctrl+Down", desc = T("ctl_vol_d") }))
-    table.insert(rows, UI.action(T("ctl_tracks"), nil, { badge = "Ctrl+Right / Ctrl+Left", desc = T("ctl_tracks_d") }))
-    table.insert(rows, UI.action(T("ctl_boost"), nil, { badge = "Ctrl+Shift+Up / Ctrl+Shift+Down", desc = T("ctl_boost_d") }))
+    table.insert(rows, UI.action(T("ctl_vol"), nil, { badge = "Ctrl+Up/Down", desc = T("ctl_vol_d") }))
+    table.insert(rows, UI.action(T("ctl_tracks"), nil, { badge = "Ctrl+Right/Left", desc = T("ctl_tracks_d") }))
+    table.insert(rows, UI.action(T("ctl_boost"), nil, { badge = "Ctrl+Shift+Up/Down", desc = T("ctl_boost_d") }))
     table.insert(rows, UI.action(T("ctl_wheel_kb"), nil, { badge = "Left arrow", desc = T("ctl_wheel_kb_d") }))
     table.insert(rows, UI.header(T("controls_hdr_pad")))
     table.insert(rows, UI.action(T("ctl_pad_menu"), nil, { badge = pad, desc = T("ctl_pad_menu_d") }))
@@ -1063,6 +1130,7 @@ local function build_help_rows(): { any }
     table.insert(rows, help_topic(T("help_local"), T("help_local_b")))
     table.insert(rows, help_topic(T("help_auto"), T("help_auto_b")))
     table.insert(rows, help_topic(T("help_custom"), T("help_custom_b")))
+    table.insert(rows, help_topic(T("help_anyproc"), T("help_anyproc_b")))
     table.insert(rows, help_topic(T("help_menu"), T("help_menu_b", state.hotkey, state.pad)))
     table.insert(rows, help_topic(T("help_skip"), T("help_skip_b")))
     table.insert(rows, help_topic(T("help_vol"), T("help_vol_b")))
@@ -1314,6 +1382,25 @@ local function apply_state(payload: any)
     if shown_changed then rebuild_pending = true end
 end
 
+-- Running apps for the "Any running app" picker (viradio:procs from the ASI). Rebuild only when the
+-- list actually changed, so a refresh never moves the cursor while the player is choosing.
+local function apply_procs(payload: any)
+    if type(payload) ~= "table" or type(payload.procs) ~= "table" then return end
+    local procs = payload.procs
+    local parts = {}
+    for _, p in ipairs(procs) do
+        parts[#parts + 1] = tostring(p.pid) .. ":" .. tostring(p.label) .. ":" .. tostring(p.audio) .. ":" .. tostring(p.current)
+    end
+    local sig = table.concat(parts, "|")
+    if sig == state.procs_sig then return end
+    state.procs_sig = sig
+    state.procs = procs
+    if state.procs_open then
+        rebuild_pending = true
+        rebuild_next = 0
+    end
+end
+
 page = UI.page({ title = "VI Ultimate Radio", tabs = {} })
 sources_list = page:add_tab({ name = "Menu", rows = {} })
 settings_list = page:add_tab({ name = "Settings", rows = {} })
@@ -1546,6 +1633,7 @@ if type(vise) == "table" and type(vise.events) == "table" and type(vise.events.o
     vise.events.on("viradio:volume", apply_volume_event)
     vise.events.on("viradio:wheel", apply_wheel_event)
     vise.events.on("viradio:bass", apply_bass_event)
+    vise.events.on("viradio:procs", apply_procs)
 end
 if type(vise) == "table" and type(vise.on_unload) == "function" then
     vise.on_unload(function()
@@ -1645,6 +1733,7 @@ local prev_key, prev_pad = false, false
 local function toggle_menu()
     if page == nil then return end
     if UI.is_open(page) then
+        state.procs_open = false
         UI.toggle_open(page)
     else
         rebuild()

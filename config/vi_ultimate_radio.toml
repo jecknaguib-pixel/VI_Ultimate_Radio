@@ -27,6 +27,15 @@ gui_pad = "LB+DPAD_UP"
 # is the preferred/default source.
 autostart = true
 autostart_source = "yandex"
+# last_source is saved automatically by auto mode (the last source that was actually used);
+# it is tried first on the next launch and kept for the whole session.
+last_source = ""
+
+# Picked running app ("Any running app" in F8 -> Sources): process_exe is its executable name,
+# process_label what the menu shows; source = "proc" selects it. The menu sets these when you pick
+# a program; edit process_exe by hand only to point at another executable.
+process_exe = ""
+process_label = ""
 
 # Station / playback behaviour:
 pause_on_start = true

@@ -7,7 +7,7 @@
 //! thread picks the active source from `vi_ultimate_radio.toml` (or from the in-game
 //! menu), then link/beat/inject use the selected source for commands, audio
 //! capture and session volume.
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 use windows::Media::Control::GlobalSystemMediaTransportControlsSession as Session;
 
@@ -127,6 +127,15 @@ pub static BUILTIN: &[SourceDef] = &[
 
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
 static OVERRIDE: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
+/// The user-picked running app ("Any running app" in the F8 Sources tab): a source built from
+/// `process_exe` / `process_label` in the config, id `proc`. Present in `all_sources()` only when
+/// a process has been picked.
+pub const PROC_ID: &str = "proc";
+static PROCESS: LazyLock<Mutex<Option<&'static SourceDef>>> = LazyLock::new(|| Mutex::new(None));
+static PROCESS_PID: AtomicU32 = AtomicU32::new(0);
+/// Last source actually used (auto mode): remembered for the session and saved as `last_source`
+/// in the config, so auto stays on it and tries it first next session.
+static LAST_USED: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
 static CONFIG: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
 
 /// Built-in sources plus `custom_sources` from vi_ultimate_radio.toml. Custom entries
@@ -135,8 +144,10 @@ static CONFIG: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new
 static CUSTOM: LazyLock<Mutex<Vec<&'static SourceDef>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
 pub fn all_sources() -> Vec<&'static SourceDef> {
+    ensure_process_loaded();
     let mut v: Vec<&'static SourceDef> = BUILTIN.iter().collect();
     if let Ok(c) = CUSTOM.lock() { v.extend(c.iter().copied()); }
+    if let Ok(p) = PROCESS.lock() { if let Some(d) = *p { v.push(d); } }
     v
 }
 
@@ -162,6 +173,89 @@ fn parse_custom_sources(cfg: &str) -> Vec<&'static SourceDef> {
             smtc: Box::leak(smtc.into_boxed_slice()),
         };
         out.push(Box::leak(Box::new(def)));
+    }
+    out
+}
+
+/// The picked-process source id ("Any running app" in the F8 Sources tab).
+pub fn is_process_source(id: &str) -> bool { id.eq_ignore_ascii_case(PROC_ID) }
+
+fn make_process_def(exe_low: &str, label: &str) -> &'static SourceDef {
+    let label: &'static str = Box::leak(label.to_string().into_boxed_str());
+    let exe: &'static str = Box::leak(exe_low.to_string().into_boxed_str());
+    let exes: &'static [&'static str] = Box::leak(vec![exe].into_boxed_slice());
+    // A Windows media session of a classic desktop app usually carries its exe name as the AUMID:
+    // when one matches, the normal media-session path gives metadata and play/pause/skip for it;
+    // without one, the captured audio activity decides whether the app is playing.
+    let smtc: &'static [&'static str] = Box::leak(vec![exe].into_boxed_slice());
+    Box::leak(Box::new(SourceDef { id: PROC_ID, label, group: "process", exes, smtc }))
+}
+
+fn load_process_from(text: &str) -> Option<&'static SourceDef> {
+    let exe = value_in(text, "process_exe").unwrap_or_default().trim().to_ascii_lowercase();
+    if exe.is_empty() || exe.chars().any(|c| c.is_control()) { return None; }
+    let label = value_in(text, "process_label").unwrap_or_default();
+    let label = if label.trim().is_empty() { exe.clone() } else { label };
+    let def = make_process_def(&exe, &label);
+    if let Ok(mut p) = PROCESS.lock() { *p = Some(def); }
+    Some(def)
+}
+
+/// Load the picked process from the config when `init()` has not run in this process: the exit guard
+/// is the same DLL under rundll32 and must know `proc` to put the app's volume back.
+fn ensure_process_loaded() {
+    if PROCESS.lock().map(|p| p.is_some()).unwrap_or(true) { return; }
+    let cfg = CONFIG.lock().map(|c| c.clone()).unwrap_or_default();
+    let text = if cfg.trim().is_empty() {
+        std::fs::read_to_string(crate::our_dir().join("vi_ultimate_radio.toml")).unwrap_or_default()
+    } else { cfg };
+    let _ = load_process_from(&text);
+}
+
+/// Make the running process `pid` the source: its executable name and display name go into the config
+/// (`process_exe`, `process_label`), `source` becomes `proc` and the menu selection takes effect at once.
+pub fn select_process(pid: u32) -> Option<String> {
+    if pid == 0 || pid == std::process::id() { return None; }
+    let p = process_list().into_iter().find(|p| p.pid == pid)?;
+    let label: String = p.orig.chars().filter(|c| !c.is_control() && *c != '"' && *c != '\\').collect();
+    let label = if label.trim().is_empty() { p.low.clone() } else { label };
+    PROCESS_PID.store(pid, Ordering::Relaxed);
+    if let Ok(mut slot) = PROCESS.lock() { *slot = Some(make_process_def(&p.low, &label)); }
+    set_config("process_exe", &p.low);
+    set_config("process_label", &label);
+    set_config("source", PROC_ID);
+    set_override(Some(PROC_ID));
+    set_current(PROC_ID);
+    Some(label)
+}
+
+/// Root process of the picked app: the stored pid while it is alive, else the root-most process of
+/// its executable (the app was restarted or this is a new session).
+pub fn process_root_pid() -> Option<u32> {
+    let d = find(PROC_ID)?;
+    let procs = process_snapshot();
+    let matches = |n: &str| d.exes.iter().any(|e| e.eq_ignore_ascii_case(n));
+    let stored = PROCESS_PID.load(Ordering::Relaxed);
+    if stored != 0 && procs.iter().any(|(pid, _, n)| *pid == stored && matches(n)) { return Some(stored); }
+    let hits: Vec<&(u32, u32, String)> = procs.iter().filter(|(_, _, n)| matches(n)).collect();
+    let root = hits.iter().find(|(_, parent, _)| !hits.iter().any(|(p, _, _)| p == parent)).map(|(p, _, _)| *p)?;
+    PROCESS_PID.store(root, Ordering::Relaxed);
+    Some(root)
+}
+
+/// The picked app's whole process tree (root and all descendants): its audio is captured and lowered
+/// as a tree, so helper processes that carry the sound are included too.
+pub fn process_tree_pids() -> Vec<u32> {
+    let Some(root) = process_root_pid() else { return Vec::new(); };
+    let procs = process_snapshot();
+    let mut out = vec![root];
+    let mut i = 0;
+    while i < out.len() {
+        let p = out[i];
+        for (pid, ppid, _) in &procs {
+            if *ppid == p && !out.contains(pid) { out.push(*pid); }
+        }
+        i += 1;
     }
     out
 }
@@ -210,9 +304,13 @@ pub fn init() {
     if let Ok(mut c) = CONFIG.lock() { *c = text.clone(); }
     let custom = parse_custom_sources(&text);
     if let Ok(mut c) = CUSTOM.lock() { *c = custom; }
+    let _ = load_process_from(&text);
     let mode = value_in(&text, "source").unwrap_or_else(|| "auto".to_string());
     if mode.eq_ignore_ascii_case("auto") {
-        set_current("yandex");
+        let pref = last_used()
+            .or_else(|| value_in(&text, "autostart_source").and_then(|p| find(&p)).map(|d| d.id.to_string()))
+            .unwrap_or_else(|| "yandex".to_string());
+        set_current(&pref);
     } else if find(&mode).is_some() {
         set_current(&mode);
     } else {
@@ -261,15 +359,46 @@ pub fn set_override(id: Option<&str>) {
     }
 }
 
+/// Last source that was actually used (auto mode): runtime value first, then `last_source` from
+/// the config (saved on the previous session).
+pub fn last_used() -> Option<String> {
+    if let Ok(l) = LAST_USED.lock() {
+        if let Some(id) = l.as_ref() {
+            if find(id).is_some() { return Some(id.clone()); }
+        }
+    }
+    let saved = config_value("last_source").unwrap_or_default();
+    find(&saved).filter(|d| d.group != "process").map(|d| d.id.to_string())
+}
+
+/// Remember the source that is actually in use: auto mode stays on it for the rest of the session
+/// and the next session tries it first (`last_source` in the config).
+pub fn remember_used(id: &str) {
+    if is_process_source(id) { return; }
+    let Some(d) = find(id) else { return; };
+    let mut runtime_changed = false;
+    if let Ok(mut l) = LAST_USED.lock() {
+        runtime_changed = l.as_deref() != Some(d.id);
+        *l = Some(d.id.to_string());
+    }
+    let saved_same = config_value("last_source").map(|v| v.eq_ignore_ascii_case(d.id)).unwrap_or(false);
+    if !saved_same {
+        let ok = set_config("last_source", d.id);
+        crate::log(&format!("source: last used = {} (saved={ok}, runtime_changed={runtime_changed})", d.id));
+    }
+}
+
 pub fn auto_order() -> Vec<&'static SourceDef> {
     let order = config_value("source_order").unwrap_or_default();
     let mut out = Vec::new();
     for id in order.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         if let Some(d) = find(id) {
+            if d.group == "process" { continue; }
             if !out.iter().any(|x: &&SourceDef| x.id == d.id) { out.push(d); }
         }
     }
     for d in all_sources() {
+        if d.group == "process" { continue; }
         if !out.iter().any(|x| x.id == d.id) { out.push(d); }
     }
     out
@@ -298,13 +427,38 @@ pub fn session_matches(session: &Session, source_id: &str) -> bool {
     match_session_id(&id, source_id)
 }
 
+fn norm_app(s: &str) -> String {
+    s.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect()
+}
+
 pub fn match_session_id(id_low: &str, source_id: &str) -> bool {
     if source_id == "auto" {
         session_id_source(id_low).is_some()
     } else if let Some(d) = find(source_id) {
-        if d.id == "yandex" && id_low.contains("yandex") && (id_low.contains("browser") || id_low == "browser.exe") { return false; }
-        if d.id == "yandexbrowser" && id_low.contains("music") { return false; }
-        d.smtc.iter().any(|p| id_low.contains(p))
+        if d.group == "process" {
+            // A picked process ("Any running app"): match its exe name or stem in the session AUMID,
+            // normalized (so "YouTube Music.exe" matches "YouTube Music" / "youtube-music" and
+            // "vivaldi.exe" matches "Vivaldi"), unless the session clearly belongs to another known
+            // player with a different exe. A match gives the full media-session path (pause on
+            // leaving the station, play/pause/skip, track title).
+            let exe = d.exes.first().copied().unwrap_or("");
+            let stem = exe.strip_suffix(".exe").unwrap_or(exe);
+            let aumid = norm_app(id_low);
+            let exe_n = norm_app(exe);
+            let stem_n = norm_app(stem);
+            let hit = (!exe_n.is_empty() && aumid.contains(&exe_n)) || (stem_n.len() >= 4 && aumid.contains(&stem_n));
+            if !hit { return false; }
+            for other in all_sources() {
+                if other.id == d.id || other.group == "process" { continue; }
+                if other.exes.iter().any(|e| e.eq_ignore_ascii_case(exe)) { continue; }
+                if other.smtc.iter().any(|p| id_low.contains(p)) { return false; }
+            }
+            true
+        } else {
+            if d.id == "yandex" && id_low.contains("yandex") && (id_low.contains("browser") || id_low == "browser.exe") { return false; }
+            if d.id == "yandexbrowser" && id_low.contains("music") { return false; }
+            d.smtc.iter().any(|p| id_low.contains(p))
+        }
     } else {
         false
     }
@@ -320,6 +474,13 @@ pub fn is_selected_session(session: &Session) -> bool {
     session_matches(session, current_id())
 }
 
+/// True if `pid`'s executable belongs to the current source (the new-session watcher checks this on
+/// every audio session Windows creates while the station wants the source lowered).
+pub fn pid_in_current_source(pid: u32) -> bool {
+    let d = current();
+    process_snapshot().iter().any(|(p, _, n)| *p == pid && d.exes.iter().any(|e| e.eq_ignore_ascii_case(n)))
+}
+
 pub fn exe_matches(id: &str, name: &[u16]) -> bool {
     let name = String::from_utf16_lossy(name).to_lowercase();
     find(id).map(|d| d.exes.iter().any(|e| e.to_lowercase() == name)).unwrap_or(false)
@@ -327,7 +488,9 @@ pub fn exe_matches(id: &str, name: &[u16]) -> bool {
 
 // ---- process / launch helpers -------------------------------------------
 
-fn process_snapshot() -> Vec<(u32, u32, String)> {
+struct ProcSnap { pid: u32, ppid: u32, orig: String, low: String }
+
+fn process_list() -> Vec<ProcSnap> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
     let mut out = Vec::new();
@@ -339,12 +502,129 @@ fn process_snapshot() -> Vec<(u32, u32, String)> {
         let mut ok = Process32FirstW(snap, &mut e) != 0;
         while ok {
             let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
-            out.push((e.th32ProcessID, e.th32ParentProcessID, String::from_utf16_lossy(&e.szExeFile[..n]).to_lowercase()));
+            let orig = String::from_utf16_lossy(&e.szExeFile[..n]);
+            let low = orig.to_lowercase();
+            out.push(ProcSnap { pid: e.th32ProcessID, ppid: e.th32ParentProcessID, orig, low });
             ok = Process32NextW(snap, &mut e) != 0;
         }
         CloseHandle(snap);
     }
     out
+}
+
+fn process_snapshot() -> Vec<(u32, u32, String)> {
+    process_list().into_iter().map(|p| (p.pid, p.ppid, p.low)).collect()
+}
+
+/// Best visible top-level window title for each process id (the largest titled window).
+fn window_titles() -> Vec<(u32, String)> {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    struct Found { out: Vec<(u32, String, i64)> }
+    unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> BOOL {
+        let f = &mut *(lp as *mut Found);
+        if IsWindowVisible(h) == 0 { return 1; }
+        if !GetWindow(h, GW_OWNER).is_null() { return 1; }
+        let len = GetWindowTextLengthW(h);
+        if len <= 0 { return 1; }
+        let mut cls = [0u16; 64];
+        let n = GetClassNameW(h, cls.as_mut_ptr(), cls.len() as i32).max(0) as usize;
+        let class = String::from_utf16_lossy(&cls[..n.min(cls.len())]);
+        if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") { return 1; }
+        if (GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW) != 0 { return 1; }
+        let mut buf = vec![0u16; (len as usize + 1).min(512)];
+        let got = GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32).max(0) as usize;
+        if got == 0 { return 1; }
+        let title = String::from_utf16_lossy(&buf[..got.min(buf.len())]).trim().to_string();
+        if title.is_empty() { return 1; }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, &mut pid);
+        if pid == 0 { return 1; }
+        let mut rc: RECT = std::mem::zeroed();
+        let area = if GetWindowRect(h, &mut rc) != 0 { (rc.right - rc.left).max(0) as i64 * (rc.bottom - rc.top).max(0) as i64 } else { 0 };
+        f.out.push((pid, title, area));
+        1
+    }
+    let mut f = Found { out: Vec::new() };
+    unsafe { EnumWindows(Some(each), &mut f as *mut Found as LPARAM); }
+    let mut best: Vec<(u32, String, i64)> = Vec::new();
+    for (pid, title, area) in f.out {
+        match best.iter_mut().find(|(p, _, _)| *p == pid) {
+            Some(b) if area > b.2 => { b.1 = title; b.2 = area; }
+            Some(_) => {}
+            None => best.push((pid, title, area)),
+        }
+    }
+    best.into_iter().map(|(p, t, _)| (p, t)).collect()
+}
+
+/// Audio-session processes on the active output devices: pid and whether the session is active now.
+fn audio_sessions() -> Vec<(u32, bool)> {
+    use windows::core::Interface;
+    use windows::Win32::Media::Audio::*;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+    let mut out: Vec<(u32, bool)> = Vec::new();
+    unsafe {
+        let Ok(en) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return out };
+        let Ok(col) = en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else { return out };
+        for i in 0..col.GetCount().unwrap_or(0) {
+            let Ok(dev) = col.Item(i) else { continue };
+            let Ok(mgr) = dev.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else { continue };
+            let Ok(se) = mgr.GetSessionEnumerator() else { continue };
+            for j in 0..se.GetCount().unwrap_or(0) {
+                let Ok(c) = se.GetSession(j) else { continue };
+                let Ok(c2) = c.cast::<IAudioSessionControl2>() else { continue };
+                let Ok(state) = c2.GetState() else { continue };
+                if state == AudioSessionStateExpired { continue; }
+                let Ok(pid) = c2.GetProcessId() else { continue };
+                if pid == 0 { continue; }
+                let active = state == AudioSessionStateActive;
+                if let Some(e) = out.iter_mut().find(|(p, _)| *p == pid) { e.1 |= active; } else { out.push((pid, active)); }
+            }
+        }
+    }
+    out
+}
+
+pub struct ProcInfo { pub pid: u32, pub exe: String, pub label: String, pub audio: bool, pub current: bool }
+
+/// Running applications with a visible window or an audio session, for the "Any running app" picker:
+/// playing sound first, then by name. System shell windows are left out.
+pub fn list_processes() -> Vec<ProcInfo> {
+    let procs = process_list();
+    let titles = window_titles();
+    let audio = audio_sessions();
+    let me = std::process::id();
+    let cur_exe = if is_process_source(current_id()) { find(current_id()).and_then(|d| d.exes.first().copied()).unwrap_or("") } else { "" };
+    let mut out = Vec::new();
+    for p in &procs {
+        if p.pid == 0 || p.pid == 4 || p.pid == me { continue; }
+        if matches!(p.low.as_str(), "explorer.exe" | "rundll32.exe" | "svchost.exe" | "conhost.exe" | "dwm.exe"
+            | "applicationframehost.exe" | "textinputhost.exe" | "searchhost.exe" | "startmenuexperiencehost.exe"
+            | "shellexperiencehost.exe" | "lockapp.exe") { continue; }
+        let title = titles.iter().find(|(pid, _)| *pid == p.pid).map(|(_, t)| t.clone()).unwrap_or_default();
+        let has_session = audio.iter().any(|(pid, _)| *pid == p.pid);
+        let active = audio.iter().any(|(pid, a)| *pid == p.pid && *a);
+        if title.is_empty() && !has_session { continue; }
+        // Short label: the F8 list draws one sprite per glyph (400 a frame), so the window title is
+        // used when there is one (it names the app best) and cut to fit the sprite budget.
+        let base = if title.is_empty() { p.orig.clone() } else { title };
+        let label: String = if base.chars().count() > 22 { base.chars().take(21).collect::<String>() + "…" } else { base };
+        let current = !cur_exe.is_empty() && p.low == cur_exe;
+        out.push(ProcInfo { pid: p.pid, exe: p.low.clone(), label, audio: active, current });
+    }
+    out.sort_by(|a, b| b.audio.cmp(&a.audio).then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase())));
+    out.truncate(64);
+    out
+}
+
+/// Title of the picked process's main window (a process source has no media session metadata).
+pub fn process_title() -> Option<String> {
+    if !is_process_source(current_id()) { return None; }
+    let root = process_root_pid()?;
+    window_titles().into_iter().find(|(pid, _)| *pid == root).map(|(_, t)| {
+        if t.chars().count() > 80 { t.chars().take(79).collect::<String>() + "…" } else { t }
+    })
 }
 
 /// True if any process of the requested source is running.
@@ -582,12 +862,18 @@ pub fn ensure_autostart() {
     let mode = config_value("source").unwrap_or_else(|| "auto".to_string());
     let id = if !mode.eq_ignore_ascii_case("auto") && find(&mode).is_some() {
         find(&mode).map(|d| d.id.to_string()).unwrap_or(mode)
+    } else if let Some(id) = last_used() {
+        id
     } else if let Some(d) = config_value("autostart_source").and_then(|p| find(&p)) {
         d.id.to_string()
     } else {
         "yandex".to_string()
     };
     if let Some(d) = find(&id) {
+        if d.group == "process" {
+            crate::log(&format!("autostart: {id} is a picked process; not launching it automatically"));
+            return;
+        }
         if d.group == "browser" {
             crate::log(&format!("autostart: {id} is a browser; not launching it"));
             return;
@@ -798,6 +1084,7 @@ pub fn preferred_source() -> String {
     if !mode.eq_ignore_ascii_case("auto") {
         if let Some(d) = find(&mode) { return d.id.to_string(); }
     }
+    if let Some(id) = last_used() { return id; }
     if let Some(d) = config_value("autostart_source").and_then(|p| find(&p)) {
         return d.id.to_string();
     }

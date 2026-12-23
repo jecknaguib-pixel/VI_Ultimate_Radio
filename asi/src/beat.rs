@@ -70,12 +70,27 @@ const RESTARTS: u32 = 3;
 
 pub fn available() -> bool { CAPTURE_READY.load(Ordering::SeqCst) && !DEAD.load(Ordering::SeqCst) }
 
+/// QPC time (f64 bits) of the last captured packet with signal from the selected source. A picked
+/// process ("Any running app") has no Windows media session, so its own audio activity decides
+/// whether it is playing.
+static LAST_LOUD: AtomicU64 = AtomicU64::new(0);
+
+/// True while the selected source's own captured audio has signal (within the last 1.5 s).
+pub fn source_active() -> bool {
+    if !available() { return false; }
+    let last = f64::from_bits(LAST_LOUD.load(Ordering::Relaxed));
+    now_s() - last < 1.5
+}
+
 struct CaptureReady<'a>(&'a AtomicBool);
 impl<'a> CaptureReady<'a> {
     fn new(ready: &'a AtomicBool) -> Self { ready.store(true, Ordering::SeqCst); Self(ready) }
 }
 impl Drop for CaptureReady<'_> {
-    fn drop(&mut self) { self.0.store(false, Ordering::SeqCst); }
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+        LAST_LOUD.store(0, Ordering::Relaxed); // a restart or source switch starts from "not playing"
+    }
 }
 
 fn activations_idle() -> bool { ACTIVATIONS.load(Ordering::SeqCst) == 0 }
@@ -201,6 +216,9 @@ fn run() {
 
 /// The selected source executable whose parent is not the same executable (its tree holds the audio).
 fn source_root() -> Option<u32> {
+    if crate::source::is_process_source(crate::source::current_id()) {
+        return crate::source::process_root_pid();
+    }
     let mut procs: Vec<(u32, u32)> = Vec::new();
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -598,6 +616,8 @@ unsafe fn capture_with(pid: u32, proc_h: usize, ev: usize, dsp: &mut Dsp) -> Res
             } else {
                 let s = std::slice::from_raw_parts(data as *const f32, frames as usize * ch);
                 center = front_pair(s, ch, &mut stereo);
+                let peak = stereo.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+                if peak * comp > 0.0005 { LAST_LOUD.store(now.to_bits(), Ordering::Relaxed); }
                 level_line = levels.push(s, comp);
                 mono.extend(stereo.chunks_exact(2).map(|c| (c[0] * 0.5 + c[1] * 0.5) * comp));
                 around_line = around.push(Some(&stereo), frames as usize, comp, crate::inject::volume_gen());

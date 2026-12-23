@@ -6,7 +6,7 @@
 //! to `viradio:cmd`. If loaded by a plain ASI loader (no VISE), the functions
 //! stay dormant and the radio keeps its defaults from vi_ultimate_radio.toml.
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -55,9 +55,11 @@ static EMIT: AtomicUsize = AtomicUsize::new(0);
 static SUB_HANDLE: Mutex<Option<Handle>> = Mutex::new(None);
 static LAST_STATE: LazyLock<Mutex<(String, Instant)>> = LazyLock::new(|| Mutex::new((String::new(), Instant::now() - Duration::from_secs(99))));
 static PENDING: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+/// The Lua menu asked for the running-app list ("Any running app" picker); the link thread sends it.
+static PROCS_WANTED: AtomicBool = AtomicBool::new(false);
 
 const NAME: &[u8] = b"vi_ultimate_radio";
-const VERSION: &[u8] = b"1.1.3";
+const VERSION: &[u8] = b"1.1.4";
 const AUTHOR: &[u8] = b"vzlslvt";
 const EVT_CMD: &[u8] = b"viradio:cmd";
 
@@ -221,6 +223,20 @@ fn handle_command(payload: &str) {
             let id = if src.is_empty() { crate::source::current_id().to_string() } else { src };
             crate::source::launch(&id);
         }
+        "procs" => {
+            PROCS_WANTED.store(true, Ordering::SeqCst);
+        }
+        "select_proc" => {
+            let pid = json_get(payload, "pid").and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(0);
+            match crate::source::select_process(pid) {
+                Some(label) => {
+                    crate::log(&format!("menu: process source = {label} (pid {pid}, saved)"));
+                    PROCS_WANTED.store(true, Ordering::SeqCst);
+                    emit_state_now();
+                }
+                None => crate::log(&format!("menu: select_proc: pid {pid} is not running")),
+            }
+        }
         "play" | "pause" | "next" | "prev" | "previous" => {
             if let Ok(mut q) = PENDING.lock() { q.push(if cmd == "previous" { "prev".into() } else { cmd }); }
         }
@@ -287,6 +303,25 @@ pub fn clear_commands() {
     if let Ok(mut q) = PENDING.lock() { q.clear(); }
 }
 
+/// True once after the menu asked for the running-app list (link thread; it has COM for the audio sessions).
+pub fn take_procs_request() -> bool { PROCS_WANTED.swap(false, Ordering::SeqCst) }
+
+/// Send the running apps with a window or audio session to the "Any running app" picker (viradio:procs).
+pub fn emit_procs() {
+    if !has_host() { return; }
+    let list = crate::source::list_processes();
+    let mut json = String::from("{\"procs\":[");
+    for (i, p) in list.iter().enumerate() {
+        if i > 0 { json.push(','); }
+        json.push_str(&format!(
+            "{{\"pid\":{},\"exe\":\"{}\",\"label\":\"{}\",\"audio\":{},\"current\":{}}}",
+            p.pid, crate::source::json_escape(&p.exe), crate::source::json_escape(&p.label),
+            if p.audio { "true" } else { "false" }, if p.current { "true" } else { "false" }));
+    }
+    json.push_str("]}");
+    emit("viradio:procs", &json);
+}
+
 pub fn has_host() -> bool { EMIT.load(Ordering::SeqCst) != 0 }
 
 /// JSON state for the Luau menu: current source, track, status, source list.
@@ -304,7 +339,7 @@ pub fn state_json(title: &str, artist: &str, status: &str) -> String {
     sources.push(']');
     let mode = crate::source::requested_mode();
     format!(
-        "{{\"author\":\"vzlslvt\",\"version\":\"1.1.3\",\"source\":\"{}\",\"label\":\"{}\",\"mode\":\"{}\",\"station\":\"{}\",\"title\":\"{}\",\"artist\":\"{}\",\"status\":\"{}\",\"hotkey\":\"{}\",\"pad\":\"{}\",\"autostart\":{},\"pause_on_start\":{},\"vol_car\":{},\"vol_portable\":{},\"in_car\":{},\"volume\":{},\"volume_bar\":{},\"wheel_help\":{},\"bass_shake\":{},\"bass_motion_blur\":{},\"bass_shake_threshold\":{},\"bass_shake_strength\":{},\"bass_shake_buzz\":{},\"bass_boost_db\":{},\"lang\":\"{}\",\"sources\":{}}}",
+        "{{\"author\":\"vzlslvt\",\"version\":\"1.1.4\",\"source\":\"{}\",\"label\":\"{}\",\"mode\":\"{}\",\"station\":\"{}\",\"title\":\"{}\",\"artist\":\"{}\",\"status\":\"{}\",\"hotkey\":\"{}\",\"pad\":\"{}\",\"autostart\":{},\"pause_on_start\":{},\"vol_car\":{},\"vol_portable\":{},\"in_car\":{},\"volume\":{},\"volume_bar\":{},\"wheel_help\":{},\"bass_shake\":{},\"bass_motion_blur\":{},\"bass_shake_threshold\":{},\"bass_shake_strength\":{},\"bass_shake_buzz\":{},\"bass_boost_db\":{},\"lang\":\"{}\",\"sources\":{}}}",
         cur.id,
         crate::source::json_escape(cur.label),
         crate::source::json_escape(&mode),

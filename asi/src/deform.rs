@@ -52,6 +52,16 @@ const PRO_UPDATE_ENTRY: [u8; 10] = [0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x
 ///   add rsp,0x20 ; cmp dword [rsi+0xf4], 0   (11 bytes, whole instructions)
 const OFF_UPDATE_INJECT: usize = 0x1B4;
 const PRO_UPDATE_INJECT: [u8; 11] = [0x48, 0x83, 0xc4, 0x20, 0x83, 0xbe, 0xf4, 0x00, 0x00, 0x00, 0x00];
+/// Secondary solver pass of the same container (0x54F43F0): applies pending collision damage
+/// (0x52A6380), rebuilds the per-part transform records from +0x140 (0x52A68F0) and transforms
+/// +0x140 in place (0x490AE0). It is called outside 0x52A5E00 (the full pass from 0x10A2CF0 and a
+/// single-part pass from the detach handler 0x2119FB0), so without stripping there the game reads
+/// our bass delta as real deformation and bakes it into its persistent part transforms: the hood
+/// then slowly drifts off and the side panels (with the rear quarter windows) deform on their own.
+const FN_SOLVE_PASS: usize = 0x54F43F0;
+/// Prologue of 0x54F43F0: push rbp; push r15; push r14; push r13; push r12; push rsi; push rdi;
+/// push rbx; sub rsp, 0x88 (19 bytes, whole position-independent instructions).
+const PRO_SOLVE_ENTRY: [u8; 19] = [0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x88, 0x00, 0x00, 0x00];
 const FN_G15_GET: usize = 0x05049640;
 
 const G15_COUNT: usize = 0x14C;
@@ -239,6 +249,7 @@ pub fn send_parts() {
 static PATCHES: Mutex<Vec<(usize, Vec<u8>, Vec<u8>)>> = Mutex::new(Vec::new());
 static ORIG_INJECT: AtomicUsize = AtomicUsize::new(0);
 static ORIG_ENTRY: AtomicUsize = AtomicUsize::new(0);
+static ORIG_SOLVE: AtomicUsize = AtomicUsize::new(0);
 static ENV_BITS: AtomicU32 = AtomicU32::new(0);
 static TARGET_CONT: AtomicUsize = AtomicUsize::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -294,10 +305,18 @@ const REPAIR_CLAMP: f32 = 0.12;
 /// Rigid-part test: radial distances from the part centroid must be preserved within this tolerance,
 /// and the displacement field must vary across the part (rotation/opening, not a uniform shift).
 const RIGID_TOL: f32 = 0.025;
+/// Minimum variation of the displacement field across a part for the rigid-motion test (a uniform
+/// shift is damage, a rotation/opening has varying displacement vectors).
 const RIGID_VAR_MIN: f32 = 0.01;
-/// A part whose vertices moved further than this from bind is detached/destroyed by the game: the
-/// mod leaves it completely alone (no autofix, no bass) so it can never keep a fallen part alive.
-const DETACH_DISP: f32 = 0.60;
+/// Rotation angle (rad) above which a part's rigid fit is treated as a moving part (open door, boot
+/// lid, bonnet) rather than collision damage; below it the fit is ignored and displacement from bind
+/// is capped as damage.
+const ROT_MIN: f32 = 0.08;
+/// Safety limit: the mod never moves a vertex further than this from where the game has it (and a
+/// part whose vertices moved further than this from bind is left completely alone), so a corrupt
+/// fit or an exploded mesh can never teleport vertices. Parts the game destroyed/detached are
+/// detected by their container state byte (state & 7 == 5) and skipped as well.
+const DETACH_DISP: f32 = 1.50;
 /// Deltas below this (0.8 mm) are not worth an upload pass (the game's own mask threshold is 2 mm).
 const UPLOAD_DELTA_EPS: f32 = 0.0008;
 /// Integrity check tolerance at strip (m): the game must not have changed +0x140 between inject and strip.
@@ -338,6 +357,9 @@ struct DentState {
     container: usize,
     mesh: usize,
     parts_ptr: usize,
+    /// Per-part state byte array pointer (container+0x130): validated once per layout, never per frame
+    /// (VirtualQuery costs ~1 ms in this process).
+    states_ptr: usize,
     p140: usize,
     vcount: u32,
     nparts: usize,
@@ -354,6 +376,9 @@ struct DentState {
     /// Per-part mode for the current frame: 0 = normal, 1 = rigidly moved (open door/boot/bonnet),
     /// 2 = detached/destroyed by the game (far from bind; left untouched).
     part_mode: Vec<u8>,
+    /// Per-part best-fit rigid transform bind -> current (R row-major 9 + t 3) and its rotation angle.
+    part_xf: Vec<[f32; 12]>,
+    part_rot: Vec<f32>,
     /// True while any non-rigid collision damage is remembered this frame (keeps the target armed).
     repair_any: bool,
     /// Max total offset (repair + bass delta) published by the last pass that ran.
@@ -414,14 +439,16 @@ struct DentState {
     inj_ns: u64,
     strip_ns: u64,
     frame_n: u32,
+    /// Solver passes (0x54F43F0) that stripped and re-applied our delta this second (diagnostics).
+    sstrip_n: u32,
 }
 static DENT: LazyLock<Mutex<DentState>> = LazyLock::new(|| Mutex::new(DentState {
-    container: 0, mesh: 0, parts_ptr: 0, p140: 0, vcount: 0, nparts: 0, layout_ok: false,
+    container: 0, mesh: 0, parts_ptr: 0, states_ptr: 0, p140: 0, vcount: 0, nparts: 0, layout_ok: false,
     frame_delta: Vec::new(), last_written: Vec::new(), bind_pos: Vec::new(), bind_mesh: 0, bind_cont: 0, has_bind: false,
     seen: Vec::new(), gen: 0, touched: Vec::new(),
     vdir: Vec::new(), vwt: Vec::new(), vtgt: Vec::new(), vgrp: Vec::new(), flagged: Vec::new(),
     extra: Vec::new(), glass_set: false, bbox: [0.0; 6],
-    part_mode: Vec::new(), repair_any: false, pub_off: 0.0, scan: Vec::new(),
+    part_mode: Vec::new(), part_xf: Vec::new(), part_rot: Vec::new(), repair_any: false, pub_off: 0.0, scan: Vec::new(),
     weights_ready: false, groups: 0, static_parts: 0, calib: [GroupCalib::default(); 4],
     moved_g: [0; 4], max_g: [0.0; 4], dead_t: [0.0; 4], ox: [0.0; 4], ov: [0.0; 4], beat_phase: 0.0, beat_pulse: 0.0,
     env_slow: 0.0, sub_slow: 0.0, kick_slow: 0.0, have_time: false, last_call: Instant::now(),
@@ -429,7 +456,7 @@ static DENT: LazyLock<Mutex<DentState>> = LazyLock::new(|| Mutex::new(DentState 
     prev_max: 0.0, committed_nonzero: false, committed_touched: 0,
     pending: false, frame_wrote_f4: false, frame_pass: false, frame_quiet: false,
     last_log: Instant::now() - Duration::from_secs(99), last_msg: String::new(),
-    cut_v: 0, fade_v: 0, strip_mismatch: 0, strip_err_mm: 0.0, inj_ns: 0, strip_ns: 0, frame_n: 0,
+    cut_v: 0, fade_v: 0, strip_mismatch: 0, strip_err_mm: 0.0, inj_ns: 0, strip_ns: 0, frame_n: 0, sstrip_n: 0,
 }));
 /// Minimum interval between forced dirty-mask/upload passes ([container+0xF4]=1). The game's
 /// render-side container update (vtable+0x18) is expensive, so the deformed vertex array is
@@ -465,6 +492,71 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     }
     let t = ((x - e0) / d).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// Best-fit rigid transform bind -> cur using Horn's quaternion method (pure, unit-tested).
+/// Returns (R row-major 3x3, translation t, rotation angle in radians).
+fn rigid_fit(bind: &[[f32; 3]], cur: &[[f32; 3]]) -> ([f32; 9], [f32; 3], f32) {
+    let ident = ([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], [0.0f32; 3], 0.0f32);
+    let n = bind.len().min(cur.len());
+    let ok = |i: usize| -> bool {
+        let b = bind[i]; let c = cur[i];
+        b[0].is_finite() && b[1].is_finite() && b[2].is_finite() && c[0].is_finite() && c[1].is_finite() && c[2].is_finite()
+    };
+    let mut cb = [0.0f32; 3]; let mut cc = [0.0f32; 3]; let mut cnt = 0usize;
+    for i in 0..n {
+        if !ok(i) { continue; }
+        for k in 0..3 { cb[k] += bind[i][k]; cc[k] += cur[i][k]; }
+        cnt += 1;
+    }
+    if cnt < 3 { return ident; }
+    let inv = 1.0 / cnt as f32;
+    for k in 0..3 { cb[k] *= inv; cc[k] *= inv; }
+    let mut s = [[0.0f32; 3]; 3];
+    for i in 0..n {
+        if !ok(i) { continue; }
+        for r in 0..3 {
+            let br = bind[i][r] - cb[r];
+            for k in 0..3 { s[r][k] += br * (cur[i][k] - cc[k]); }
+        }
+    }
+    let (sxx, sxy, sxz) = (s[0][0], s[0][1], s[0][2]);
+    let (syx, syy, syz) = (s[1][0], s[1][1], s[1][2]);
+    let (szx, szy, szz) = (s[2][0], s[2][1], s[2][2]);
+    let n4 = [
+        [sxx + syy + szz, syz - szy, szx - sxz, sxy - syx],
+        [syz - szy, sxx - syy - szz, sxy + syx, szx + sxz],
+        [szx - sxz, sxy + syx, -sxx + syy - szz, syz + szy],
+        [sxy - syx, szx + sxz, syz + szy, -sxx - syy + szz],
+    ];
+    let mut scale = 0.0f32;
+    for row in &s { for &v in row { if v.abs() > scale { scale = v.abs(); } } }
+    let shift = scale * 4.0 + 1e-6;
+    let mut q = [1.0f32, 0.0, 0.0, 0.0];
+    for _ in 0..48 {
+        let mut nq = [0.0f32; 4];
+        for i in 0..4 {
+            let mut v = q[i] * shift;
+            for j in 0..4 { v += n4[i][j] * q[j]; }
+            nq[i] = v;
+        }
+        let l = (nq[0] * nq[0] + nq[1] * nq[1] + nq[2] * nq[2] + nq[3] * nq[3]).sqrt();
+        if !l.is_finite() || l < 1e-9 { return ident; }
+        for k in 0..4 { q[k] = nq[k] / l; }
+    }
+    let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
+    let r = [
+        1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - w * z), 2.0 * (x * z + w * y),
+        2.0 * (x * y + w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - w * x),
+        2.0 * (x * z - w * y), 2.0 * (y * z + w * x), 1.0 - 2.0 * (x * x + y * y),
+    ];
+    let t = [
+        cc[0] - (r[0] * cb[0] + r[1] * cb[1] + r[2] * cb[2]),
+        cc[1] - (r[3] * cb[0] + r[4] * cb[1] + r[5] * cb[2]),
+        cc[2] - (r[6] * cb[0] + r[7] * cb[1] + r[8] * cb[2]),
+    ];
+    let angle = 2.0 * w.abs().clamp(0.0, 1.0).acos();
+    (r, t, angle)
 }
 
 /// Auto-fix of one vertex (pure, unit-tested): returns (visible base position, remembered offset
@@ -1321,9 +1413,27 @@ unsafe fn inject_target(container: usize, t0: Instant) {
     let nparts = rd(container + OFF_CONT_PART_COUNT) as usize;
     let mut guard = match DENT.lock() { Ok(g) => g, Err(p) => p.into_inner() };
     let st: &mut DentState = &mut guard;
-    // A frame for another container is still between inject and strip (only possible if the game ever
-    // updates two containers concurrently): do not reset its pending delta; try again next frame.
-    if st.pending && st.container != container { return; }
+    // A frame for another container is still between inject and strip: the previous target stopped
+    // before its next entry (game paused, save loaded, car despawned) or two containers update at once.
+    // Strip the old delta from the array we wrote (if still readable) and drop its pending state,
+    // otherwise a new container after a save load would be blocked forever.
+    if st.pending && st.container != container {
+        let old = st.container;
+        let touched = std::mem::take(&mut st.touched);
+        if st.p140 != 0 && !touched.is_empty() && crate::probe::readable(st.p140, st.frame_delta.len() * 0x10) {
+            let _ = strip_vertices_at(st.p140, &touched, &mut st.frame_delta, &st.last_written);
+        }
+        st.pending = false;
+        let _ = PENDING_CONT.compare_exchange(old, 0, Ordering::AcqRel, Ordering::Relaxed);
+        if st.glass_set && st.parts_ptr != 0 && crate::probe::readable(st.parts_ptr, 1) {
+            for &(idx, _b, _n) in &st.extra {
+                let e = st.parts_ptr + idx * 0x16;
+                let fl = std::ptr::read_unaligned(e as *const u16);
+                if fl & 1 != 0 { std::ptr::write_volatile(e as *mut u16, fl & !1); }
+            }
+        }
+        st.glass_set = false;
+    }
     // Released and nothing committed: drop the target (the hook fast path is then a single atomic load).
     let keep_armed = ARM_ACTIVE.load(Ordering::Relaxed) && any_envelope();
     if !any_env && !keep_armed && !st.active && !st.committed_nonzero && !st.pending && st.prev_max <= UPLOAD_DELTA_EPS && !st.repair_any {
@@ -1335,9 +1445,11 @@ unsafe fn inject_target(container: usize, t0: Instant) {
     if parts == 0 { return; }
     // New or previously unvalidated layout: validate the mesh and the part table BEFORE reading
     // them (VirtualQuery is slow, so this happens only on layout changes / retries, never per frame).
+    let states = rq(container + OFF_CONT_STATES);
     let layout_known = st.container == container && st.mesh == mesh && st.parts_ptr == parts
-        && st.vcount == vcount && st.nparts == nparts && st.layout_ok;
-    if !layout_known && (!crate::probe::readable(mesh, 0x44) || !crate::probe::readable(parts, nparts * 0x16)) {
+        && st.states_ptr == states && st.vcount == vcount && st.nparts == nparts && st.layout_ok;
+    if !layout_known && (!crate::probe::readable(mesh, 0x44) || !crate::probe::readable(parts, nparts * 0x16)
+        || (states != 0 && !crate::probe::readable(states, nparts))) {
         if st.container == container { st.layout_ok = false; }
         return;
     }
@@ -1382,11 +1494,11 @@ unsafe fn inject_target(container: usize, t0: Instant) {
     if !same_layout {
         if !same_car {
             // new car / container: full reset
-            st.container = container; st.mesh = mesh; st.parts_ptr = parts; st.p140 = p140; st.vcount = vcount; st.nparts = nparts;
+            st.container = container; st.mesh = mesh; st.parts_ptr = parts; st.states_ptr = states; st.p140 = p140; st.vcount = vcount; st.nparts = nparts;
             st.weights_ready = false;
             st.bind_pos.clear(); st.has_bind = false; st.bind_mesh = 0; st.bind_cont = 0;
             st.seen = vec![0u32; maxv]; st.touched.clear();
-            st.part_mode.clear(); st.repair_any = false; st.pub_off = 0.0;
+            st.part_mode.clear(); st.part_xf.clear(); st.part_rot.clear(); st.repair_any = false; st.pub_off = 0.0;
             st.active = false; st.calib = [GroupCalib::default(); 4];
             st.moved_g = [0; 4]; st.max_g = [0.0; 4]; st.dead_t = [0.0; 4];
             st.ox = [0.0; 4]; st.ov = [0.0; 4]; st.beat_phase = 0.0; st.beat_pulse = 0.0;
@@ -1404,7 +1516,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
             // phase so the panels do not jump.
             let p140_changed = st.p140 != p140;
             let old_maxv = st.frame_delta.len();
-            st.parts_ptr = parts; st.p140 = p140; st.vcount = vcount; st.nparts = nparts;
+            st.parts_ptr = parts; st.states_ptr = states; st.p140 = p140; st.vcount = vcount; st.nparts = nparts;
             st.weights_ready = false;
             // keep st.active and the oscillator phase (ox/ov/env_slow) so a damage-layout change does not jump
             st.calib = [GroupCalib::default(); 4];
@@ -1414,7 +1526,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
             st.last_written = vec![[0.0; 3]; maxv];
             st.vwt = vec![0.0; maxv]; st.vdir = vec![[0.0; 3]; maxv]; st.vtgt = vec![0.0; maxv]; st.vgrp = vec![0u8; maxv];
             st.seen = vec![0u32; maxv]; st.touched.clear();
-            st.part_mode.clear();
+            st.part_mode.clear(); st.part_xf.clear(); st.part_rot.clear();
             st.pub_off = 0.0;
             st.flagged.clear();
             st.extra.clear(); st.glass_set = false;
@@ -1563,64 +1675,98 @@ unsafe fn inject_target(container: usize, t0: Instant) {
         sat = [0.0; 4];
     }
     {
-        // Per-part rigid-motion detection: a door / boot lid / bonnet being opened rotates or shifts
-        // the whole part rigidly (radial distances from the centroid stay the same, the displacement
-        // vectors vary across the part). Such parts are left to the game and never capped/remembered.
+        // Per-part motion / damage classification:
+        //  - container state & 7 == 5: the game destroyed/detached the part -> leave it alone;
+        //  - rigid motion test (rotation-invariant: radial distances from the part centroid stay the
+        //    same and the displacement varies across the part): an opening door / boot lid / bonnet
+        //    is left to the game;
+        //  - non-rigid displacement above REPAIR_LO is remembered collision damage, capped at
+        //    REPAIR_CLAMP. A rotated + damaged part keeps its rigid motion only when the best-fit
+        //    rigid transform is reliable (median residual small), otherwise the damage is clamped
+        //    relative to bind; a fit that flips a flat panel is rejected by the median residual.
         st.part_mode.clear();
+        st.part_xf.clear();
+        st.part_rot.clear();
         if st.has_bind && p140 != 0 {
             for pass in 0..2 {
                 let list: &[(usize, usize, usize)] = if pass == 0 { &st.flagged } else { &st.extra };
-                for &(_idx, base, cnt) in list {
-                    let mut rigid = false;
+                for &(pidx, base, cnt) in list {
                     let mut mode = 0u8;
-                    if cnt >= 3 && base + cnt <= st.bind_pos.len() {
-                        let (mut cb, mut cc) = ([0.0f32; 3], [0.0f32; 3]);
-                        let mut n = 0usize;
+                    let mut xf = [1.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+                    let mut rot = 0.0f32;
+                    if states != 0 && pidx < 256 && (rb(states + pidx) & 7) == 5 {
+                        mode = 2;
+                    }
+                    if mode != 2 && cnt >= 3 && base + cnt <= st.bind_pos.len() {
+                        let mut bv: Vec<[f32; 3]> = Vec::with_capacity(cnt);
+                        let mut cv: Vec<[f32; 3]> = Vec::with_capacity(cnt);
+                        let mut cb = [0.0f32; 3];
+                        let mut cc = [0.0f32; 3];
                         for v in base..base + cnt {
                             let cur = read_v3(p140 + v * 0x10);
                             if !cur[0].is_finite() || !cur[1].is_finite() || !cur[2].is_finite() { continue; }
                             let bp = st.bind_pos[v];
-                            cb[0] += bp[0]; cb[1] += bp[1]; cb[2] += bp[2];
-                            cc[0] += cur[0]; cc[1] += cur[1]; cc[2] += cur[2];
-                            n += 1;
+                            bv.push(bp);
+                            cv.push(cur);
+                            for k in 0..3 { cb[k] += bp[k]; cc[k] += cur[k]; }
                         }
-                        if n >= 3 {
-                            let inv = 1.0 / n as f32;
-                            let cb = [cb[0] * inv, cb[1] * inv, cb[2] * inv];
-                            let cc = [cc[0] * inv, cc[1] * inv, cc[2] * inv];
+                        if bv.len() >= 3 {
+                            let inv = 1.0 / bv.len() as f32;
+                            for k in 0..3 { cb[k] *= inv; cc[k] *= inv; }
                             let (mut max_disp, mut max_rad) = (0.0f32, 0.0f32);
                             let mut dsum = [0.0f32; 3];
-                            for v in base..base + cnt {
-                                let cur = read_v3(p140 + v * 0x10);
-                                if !cur[0].is_finite() || !cur[1].is_finite() || !cur[2].is_finite() { continue; }
-                                let bp = st.bind_pos[v];
-                                let db = [bp[0] - cb[0], bp[1] - cb[1], bp[2] - cb[2]];
-                                let dc = [cur[0] - cc[0], cur[1] - cc[1], cur[2] - cc[2]];
+                            let mut dvec: Vec<[f32; 3]> = Vec::with_capacity(bv.len());
+                            for i in 0..bv.len() {
+                                let b = bv[i]; let c = cv[i];
+                                let db = [b[0] - cb[0], b[1] - cb[1], b[2] - cb[2]];
+                                let dc = [c[0] - cc[0], c[1] - cc[1], c[2] - cc[2]];
                                 let rb = (db[0] * db[0] + db[1] * db[1] + db[2] * db[2]).sqrt();
                                 let rc = (dc[0] * dc[0] + dc[1] * dc[1] + dc[2] * dc[2]).sqrt();
                                 let dev = (rc - rb).abs();
                                 if dev > max_rad { max_rad = dev; }
-                                let d = [cur[0] - bp[0], cur[1] - bp[1], cur[2] - bp[2]];
+                                let d = [c[0] - b[0], c[1] - b[1], c[2] - b[2]];
                                 let dl = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
                                 if dl > max_disp { max_disp = dl; }
                                 dsum[0] += d[0]; dsum[1] += d[1]; dsum[2] += d[2];
+                                dvec.push(d);
                             }
                             let dm = [dsum[0] * inv, dsum[1] * inv, dsum[2] * inv];
                             let mut max_var = 0.0f32;
-                            for v in base..base + cnt {
-                                let cur = read_v3(p140 + v * 0x10);
-                                if !cur[0].is_finite() || !cur[1].is_finite() || !cur[2].is_finite() { continue; }
-                                let bp = st.bind_pos[v];
-                                let dv = [cur[0] - bp[0] - dm[0], cur[1] - bp[1] - dm[1], cur[2] - bp[2] - dm[2]];
-                                let l = (dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]).sqrt();
-                                if l > max_var { max_var = l; }
+                            for d in &dvec {
+                                let e = [d[0] - dm[0], d[1] - dm[1], d[2] - dm[2]];
+                                let el = (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt();
+                                if el > max_var { max_var = el; }
                             }
-                            rigid = max_disp > REPAIR_LO && max_rad < RIGID_TOL && max_var > RIGID_VAR_MIN;
-                            if max_disp > DETACH_DISP { mode = 2; }
+                            let rigid = max_disp > REPAIR_LO && max_rad < RIGID_TOL && max_var > RIGID_VAR_MIN;
+                            if rigid {
+                                mode = 1;
+                            } else if max_disp > REPAIR_LO {
+                                if max_disp > DETACH_DISP {
+                                    mode = 2;
+                                } else {
+                                    let (r, t, angle) = rigid_fit(&bv, &cv);
+                                    let mut resids: Vec<f32> = Vec::with_capacity(bv.len());
+                                    for i in 0..bv.len() {
+                                        let b = bv[i]; let c = cv[i];
+                                        let rx = r[0] * b[0] + r[1] * b[1] + r[2] * b[2] + t[0];
+                                        let ry = r[3] * b[0] + r[4] * b[1] + r[5] * b[2] + t[1];
+                                        let rz = r[6] * b[0] + r[7] * b[1] + r[8] * b[2] + t[2];
+                                        let e = [c[0] - rx, c[1] - ry, c[2] - rz];
+                                        resids.push((e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt());
+                                    }
+                                    resids.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                                    let median = resids[resids.len() / 2];
+                                    if angle >= ROT_MIN && median < RIGID_TOL {
+                                        xf = [r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], t[0], t[1], t[2]];
+                                        rot = angle;
+                                    }
+                                }
+                            }
                         }
                     }
-                    if rigid && mode == 0 { mode = 1; }
                     st.part_mode.push(mode);
+                    st.part_xf.push(xf);
+                    st.part_rot.push(rot);
                 }
             }
         }
@@ -1633,9 +1779,14 @@ unsafe fn inject_target(container: usize, t0: Instant) {
         for pass in 0..2 {
           let list: &[(usize, usize, usize)] = if pass == 0 { &st.flagged } else { &st.extra };
           for &(_idx, base, cnt) in list {
-            let mode = st.part_mode.get(pi).copied().unwrap_or(0);
-            let rigid = mode == 1;
+            let qi = pi;
+            let mode = st.part_mode.get(qi).copied().unwrap_or(0);
             pi += 1;
+            // Rigidly moved parts (an opening door / boot lid / bonnet) and parts the game
+            // destroyed/detached are left completely to the game: no bass delta, no autofix, no
+            // writes at all. Pushing a part the game is already moving (or adding our delta to its
+            // vertices) would feed the game's own deformation solver and tear the part off.
+            if mode != 0 { continue; }
             for v in base..base + cnt {
                 if v >= st.seen.len() || st.seen[v] == gen { continue; }
                 st.seen[v] = gen;
@@ -1647,20 +1798,40 @@ unsafe fn inject_target(container: usize, t0: Instant) {
                 if !cur[0].is_finite() || !cur[1].is_finite() || !cur[2].is_finite() { continue; }
                 // Visible base: non-rigid collision damage is remembered with its depth capped at
                 // REPAIR_CLAMP (the post-hit shape is kept, not healed to the pristine bind pose);
-                // rigidly moved parts (open doors) stay exactly as the game has them. Bass keeps
-                // working on damaged panels (no damage mask).
-                if mode == 2 { continue; }
+                // bass keeps working on damaged panels (no damage mask).
                 let mut base = cur;
                 let mut damaged_here = false;
+                let mut anchor = [0.0f32; 3];
                 if st.has_bind && v < st.bind_pos.len() {
-                    let (b, _off_len, damaged) = autofix_vertex(cur, st.bind_pos[v], rigid);
-                    base = b;
-                    damaged_here = damaged;
-                    if damaged {
-                        heal_n += 1; repair_any = true;
-                        let bp = st.bind_pos[v];
-                        let dl = ((cur[0] - bp[0]).powi(2) + (cur[1] - bp[1]).powi(2) + (cur[2] - bp[2]).powi(2)).sqrt();
-                        if dl > REPAIR_CLAMP + 1e-4 { cut_v += 1; } else { fade_v += 1; }
+                    let bp = st.bind_pos[v];
+                    let ang = st.part_rot.get(qi).copied().unwrap_or(0.0);
+                    if ang >= ROT_MIN {
+                        // Rotated part (door / lid moving): keep its rigid motion, cap only the
+                        // non-rigid damage residual.
+                        let xf = st.part_xf.get(qi).copied().unwrap_or([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
+                        let rx = xf[0] * bp[0] + xf[1] * bp[1] + xf[2] * bp[2] + xf[9];
+                        let ry = xf[3] * bp[0] + xf[4] * bp[1] + xf[5] * bp[2] + xf[10];
+                        let rz = xf[6] * bp[0] + xf[7] * bp[1] + xf[8] * bp[2] + xf[11];
+                        let res = [cur[0] - rx, cur[1] - ry, cur[2] - rz];
+                        let rl = (res[0] * res[0] + res[1] * res[1] + res[2] * res[2]).sqrt();
+                        if rl.is_finite() && rl > REPAIR_LO {
+                            damaged_here = true;
+                            anchor = [rx, ry, rz];
+                            let k = if rl > REPAIR_CLAMP { REPAIR_CLAMP / rl } else { 1.0 };
+                            base = [rx + res[0] * k, ry + res[1] * k, rz + res[2] * k];
+                            heal_n += 1; repair_any = true;
+                            if rl > REPAIR_CLAMP + 1e-4 { cut_v += 1; } else { fade_v += 1; }
+                        }
+                    } else {
+                        let (b, _off_len, damaged) = autofix_vertex(cur, bp, false);
+                        base = b;
+                        if damaged {
+                            damaged_here = true;
+                            anchor = bp;
+                            heal_n += 1; repair_any = true;
+                            let dl = ((cur[0] - bp[0]).powi(2) + (cur[1] - bp[1]).powi(2) + (cur[2] - bp[2]).powi(2)).sqrt();
+                            if dl > REPAIR_CLAMP + 1e-4 { cut_v += 1; } else { fade_v += 1; }
+                        }
                     }
                 }
                 let a = strk * sat[gg] * st.vtgt[v] * w;
@@ -1668,19 +1839,21 @@ unsafe fn inject_target(container: usize, t0: Instant) {
                 let nd = [dir[0] * a, dir[1] * a, dir[2] * a];
                 let mut final_pos = [base[0] + nd[0], base[1] + nd[1], base[2] + nd[2]];
                 // Bass can never push a remembered dent deeper than the cap: keep the final visible
-                // position within REPAIR_CLAMP of bind (so bass alone cannot deepen/tear a panel).
-                if damaged_here && st.has_bind && v < st.bind_pos.len() {
-                    let bp = st.bind_pos[v];
-                    let dv = [final_pos[0] - bp[0], final_pos[1] - bp[1], final_pos[2] - bp[2]];
+                // position within REPAIR_CLAMP of the anchor (bind, or the rigidly moved part point).
+                if damaged_here {
+                    let dv = [final_pos[0] - anchor[0], final_pos[1] - anchor[1], final_pos[2] - anchor[2]];
                     let dl = (dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]).sqrt();
                     if dl > REPAIR_CLAMP {
                         let k = REPAIR_CLAMP / dl;
-                        final_pos = [bp[0] + dv[0] * k, bp[1] + dv[1] * k, bp[2] + dv[2] * k];
+                        final_pos = [anchor[0] + dv[0] * k, anchor[1] + dv[1] * k, anchor[2] + dv[2] * k];
                     }
                 }
                 let total = [final_pos[0] - cur[0], final_pos[1] - cur[1], final_pos[2] - cur[2]];
                 let off = (total[0] * total[0] + total[1] * total[1] + total[2] * total[2]).sqrt();
                 if !off.is_finite() || off <= 1e-5 { continue; }
+                // Never teleport a vertex far away from where the game has it (corrupt fit / exploded
+                // mesh guard): leave the game's value untouched instead.
+                if off > DETACH_DISP { continue; }
                 let Some(nw) = add_delta(cur, total) else { continue; };
                 write_v3(pv, nw);
                 st.frame_delta[v] = total;
@@ -1769,12 +1942,12 @@ unsafe fn inject_target(container: usize, t0: Instant) {
         let str_us = st.strip_ns / n / 1000;
         let vq_n = crate::probe::VQ_N.swap(0, Ordering::Relaxed);
         let vq_ms = crate::probe::VQ_NS.swap(0, Ordering::Relaxed) / 1_000_000;
-        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} g_moved [{},{},{},{}] g_cm [{:.2},{:.2},{:.2},{:.2}] dirty {dirty_n} heal {} off_cm {:.2} dmg_cut {} dmg_fade {} groups {} static {} f4 {f4:#x} f8 {f8} calls {} forces {} p150 {p150:#x} inj_us {inj_us} str_us {str_us} strip_mis {} strip_mm {:.2} vq_ms {vq_ms} vq_n {vq_n}",
+        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} g_moved [{},{},{},{}] g_cm [{:.2},{:.2},{:.2},{:.2}] dirty {dirty_n} heal {} off_cm {:.2} dmg_cut {} dmg_fade {} groups {} static {} f4 {f4:#x} f8 {f8} calls {} forces {} p150 {p150:#x} inj_us {inj_us} str_us {str_us} strip_mis {} strip_mm {:.2} vq_ms {vq_ms} vq_n {vq_n} sstrip {}",
             st.ox[0], st.ox[1], st.ox[2], st.ox[3], sat[0], sat[1], sat[2], sat[3], max_a * 100.0,
             st.moved_g[0], st.moved_g[1], st.moved_g[2], st.moved_g[3],
             st.max_g[0] * 100.0, st.max_g[1] * 100.0, st.max_g[2] * 100.0, st.max_g[3] * 100.0,
             heal_n, max_off * 100.0, st.cut_v, st.fade_v, st.groups, st.static_parts, st.calls, st.forces,
-            st.strip_mismatch, st.strip_err_mm);
+            st.strip_mismatch, st.strip_err_mm, st.sstrip_n);
         if st.last_msg != msg {
             st.last_log = Instant::now();
             st.last_msg = msg.clone();
@@ -1784,6 +1957,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
         st.moved_g = [0; 4]; st.max_g = [0.0; 4];
         st.cut_v = 0; st.fade_v = 0;
         st.strip_mismatch = 0; st.strip_err_mm = 0.0;
+        st.sstrip_n = 0;
         st.inj_ns = 0; st.strip_ns = 0; st.frame_n = 0;
     }
 }
@@ -1803,8 +1977,13 @@ unsafe fn strip_vertices_at(ptr: usize, touched: &[usize], frame_delta: &mut [[f
             let w = if v < last_written.len() { last_written[v] } else { [0.0; 3] };
             let e = ((cur[0] - w[0]).powi(2) + (cur[1] - w[1]).powi(2) + (cur[2] - w[2]).powi(2)).sqrt();
             if e.is_finite() && e > max_err { max_err = e; }
-            if !(e <= STRIP_TOL) { bad += 1; }
-            if let Some(base) = sub_delta(cur, d) { write_v3(pv, base); }
+            if e <= STRIP_TOL {
+                if let Some(base) = sub_delta(cur, d) { write_v3(pv, base); }
+            } else {
+                // The game overwrote this vertex after our inject (moved part, fresh damage, door
+                // animation): keep the game's value instead of subtracting our stale delta from it.
+                bad += 1;
+            }
         }
         frame_delta[v] = [0.0; 3];
     }
@@ -1936,6 +2115,93 @@ unsafe fn finish_frame(container: usize) {
     }
 }
 
+/// One vertex of `solver_strip`: returns (clean base to write or None, whether the delta is kept for
+/// the re-apply, |cur - written| in metres). A vertex the game changed since our inject keeps the
+/// game's value and drops the delta (so the re-apply cannot add it twice). Pure, unit-tested.
+fn solver_strip_vertex(cur: [f32; 3], written: [f32; 3], delta: [f32; 3]) -> (Option<[f32; 3]>, bool, f32) {
+    if !cur[0].is_finite() || !cur[1].is_finite() || !cur[2].is_finite() { return (None, false, 0.0); }
+    let e = ((cur[0] - written[0]).powi(2) + (cur[1] - written[1]).powi(2) + (cur[2] - written[2]).powi(2)).sqrt();
+    let e = if e.is_finite() { e } else { 0.0 };
+    if e <= STRIP_TOL { (sub_delta(cur, delta), true, e) } else { (None, false, e) }
+}
+
+/// Strip our delta before the game's secondary solver pass (0x54F43F0), keeping `touched` and
+/// `frame_delta` so `solver_reapply` can put the same delta back on top of whatever base the solver
+/// produces. Vertices the game already changed (strip mismatch) drop their delta so it is never
+/// added twice. Returns true when something of ours was pending for this container.
+unsafe fn solver_strip(container: usize) -> bool {
+    let mut guard = match DENT.lock() { Ok(g) => g, Err(p) => p.into_inner() };
+    let st: &mut DentState = &mut guard;
+    if !st.pending || st.container != container || st.touched.is_empty() { return false; }
+    let p140 = rq(container + OFF_CONT_VERT_WORK);
+    if p140 == 0 || p140 != st.p140 { return false; }
+    let mut max_err = 0.0f32;
+    let mut bad = 0u32;
+    for &v in &st.touched {
+        if v >= st.frame_delta.len() { continue; }
+        let d = st.frame_delta[v];
+        if d[0] == 0.0 && d[1] == 0.0 && d[2] == 0.0 { continue; }
+        let pv = p140 + v * 0x10;
+        let cur = read_v3(pv);
+        let w = if v < st.last_written.len() { st.last_written[v] } else { [0.0; 3] };
+        let (base, _keep, e) = solver_strip_vertex(cur, w, d);
+        if e > max_err { max_err = e; }
+        if let Some(b) = base {
+            write_v3(pv, b);
+        } else {
+            bad += 1;
+            st.frame_delta[v] = [0.0; 3];
+        }
+    }
+    st.strip_mismatch = st.strip_mismatch.saturating_add(bad);
+    if max_err * 1000.0 > st.strip_err_mm { st.strip_err_mm = max_err * 1000.0; }
+    st.pending = false;
+    let _ = PENDING_CONT.compare_exchange(container, 0, Ordering::AcqRel, Ordering::Relaxed);
+    st.sstrip_n = st.sstrip_n.saturating_add(1);
+    true
+}
+
+/// Put the kept delta back after the solver pass produced its base (the solver may have transformed
+/// the vertices, so the exact written value is refreshed for the next strip check).
+unsafe fn solver_reapply(container: usize) {
+    let mut guard = match DENT.lock() { Ok(g) => g, Err(p) => p.into_inner() };
+    let st: &mut DentState = &mut guard;
+    if st.container != container || st.touched.is_empty() { return; }
+    let p140 = rq(container + OFF_CONT_VERT_WORK);
+    if p140 == 0 || p140 != st.p140 { return; }
+    for &v in &st.touched {
+        if v >= st.frame_delta.len() { continue; }
+        let d = st.frame_delta[v];
+        if d[0] == 0.0 && d[1] == 0.0 && d[2] == 0.0 { continue; }
+        let pv = p140 + v * 0x10;
+        let cur = read_v3(pv);
+        if let Some(nw) = add_delta(cur, d) {
+            write_v3(pv, nw);
+            st.last_written[v] = nw;
+        }
+    }
+    st.pending = true;
+    PENDING_CONT.store(container, Ordering::Relaxed);
+}
+
+/// Entry detour of the game's secondary solver pass 0x54F43F0(container, part, ...): while our
+/// delta is pending in +0x140 it must never be read by 0x52A6380 / 0x52A68F0 / 0x490AE0, otherwise
+/// the game's persistent part transforms absorb the bass flex. Strip before, re-apply after.
+extern "system" fn solve_hook(container: usize, part: usize, a3: usize, a4: usize) {
+    let orig = ORIG_SOLVE.load(Ordering::SeqCst);
+    let mut stripped = false;
+    if container != 0 && (container == TARGET_CONT.load(Ordering::Relaxed) || PENDING_CONT.load(Ordering::Relaxed) == container) {
+        stripped = std::panic::catch_unwind(|| unsafe { solver_strip(container) }).unwrap_or(false);
+    }
+    if orig != 0 {
+        let f: unsafe extern "system" fn(usize, usize, usize, usize) = unsafe { std::mem::transmute(orig) };
+        unsafe { f(container, part, a3, a4) };
+    }
+    if stripped {
+        let _ = std::panic::catch_unwind(|| unsafe { solver_reapply(container) });
+    }
+}
+
 /// Diagnostic: log the first distinct non-target deformation containers seen after the target car's
 /// weights are known (to find other vehicle fragments, e.g. a separate glass mesh).
 static OTHER_CONT: [AtomicUsize; 64] = [const { AtomicUsize::new(0) }; 64];
@@ -2043,6 +2309,12 @@ extern "system" fn entry_hook(container: usize, a2: usize, a3: usize, a4: usize)
         }
         let _ = std::panic::catch_unwind(|| unsafe { finish_frame(container) });
     } else {
+        // The target switched to another container while this one still had our delta pending: strip it
+        // before the game's damage/solver steps, then let the game run normally.
+        if container != 0 && PENDING_CONT.load(Ordering::Relaxed) == container {
+            let t0 = Instant::now();
+            let _ = std::panic::catch_unwind(|| unsafe { strip_previous(container, t0) });
+        }
         if orig != 0 {
             let f: unsafe extern "system" fn(usize, usize, usize, usize) = unsafe { std::mem::transmute(orig) };
             unsafe { f(container, a2, a3, a4) };
@@ -2107,10 +2379,18 @@ pub unsafe fn install(image: usize) -> Result<(), String> {
         crate::log(&format!("deform: inject hook failed ({e}); rolled back {n} hook(s)"));
         return Err(e);
     }
+    // The secondary solver pass is installed last so undo_detours removes it first. It is optional
+    // for the bass flex itself (the main hooks work without it), so a failure is only logged.
+    let solve_site = image + FN_SOLVE_PASS;
+    let solve_ok = match hook::detour(&mut at, solve_site, &PRO_SOLVE_ENTRY,
+        solve_hook as *const () as usize, false, &ORIG_SOLVE, &PATCHES) {
+        Ok(_) => true,
+        Err(e) => { crate::log(&format!("deform: solver hook not installed at 0x54F43F0 ({e}); the game's solver may absorb the bass flex")); false }
+    };
     let up = crate::source::config_num("deform_upload_ms").filter(|v| v.is_finite() && *v >= 1.0).unwrap_or(40.0) as u64;
     UPLOAD_MS.store(up.clamp(1, 1000), Ordering::Relaxed);
     INSTALLED.store(true, Ordering::SeqCst);
-    crate::log(&format!("deform: container update hooks installed at 0x52A5E00 entry / +0x1B4 (upload every {up} ms)"));
+    crate::log(&format!("deform: container update hooks installed at 0x52A5E00 entry / +0x1B4 (upload every {up} ms), solver strip at 0x54F43F0: {}", if solve_ok { "on" } else { "off" }));
     Ok(())
 }
 
@@ -2155,7 +2435,7 @@ pub fn teardown() {
             }
         }
         st.glass_set = false; st.extra.clear();
-        st.part_mode.clear(); st.repair_any = false; st.pub_off = 0.0;
+        st.part_mode.clear(); st.part_xf.clear(); st.part_rot.clear(); st.repair_any = false; st.pub_off = 0.0;
         st.active = false; st.pending = false; st.weights_ready = false; st.frame_wrote_f4 = false;
         for d in st.frame_delta.iter_mut() { *d = [0.0; 3]; }
     }
@@ -2658,6 +2938,33 @@ mod tests {
     }
 
     #[test]
+    fn rigid_fit_recovers_rotation_and_residual() {
+        // 90-degree rotation around Z plus translation: residuals must be ~0 and the angle pi/2.
+        let bind: Vec<[f32; 3]> = vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.5, 0.5, 0.2]];
+        let cur: Vec<[f32; 3]> = bind.iter().map(|p| [-p[1] + 0.3, p[0] - 0.2, p[2] + 0.1]).collect();
+        let (r, t, angle) = rigid_fit(&bind, &cur);
+        assert!((angle - std::f32::consts::FRAC_PI_2).abs() < 0.02, "angle {angle}");
+        for i in 0..bind.len() {
+            let b = bind[i];
+            let x = r[0] * b[0] + r[1] * b[1] + r[2] * b[2] + t[0];
+            let y = r[3] * b[0] + r[4] * b[1] + r[5] * b[2] + t[1];
+            let z = r[6] * b[0] + r[7] * b[1] + r[8] * b[2] + t[2];
+            let e = ((x - cur[i][0]).powi(2) + (y - cur[i][1]).powi(2) + (z - cur[i][2]).powi(2)).sqrt();
+            assert!(e < 1e-3, "residual {e}");
+        }
+        // A pure crush (one vertex pushed in) has a significant residual.
+        let mut crushed = bind.clone();
+        crushed[4] = [0.5, 0.5, -0.25];
+        let (r2, t2, _) = rigid_fit(&bind, &crushed);
+        let b = bind[4];
+        let x = r2[0] * b[0] + r2[1] * b[1] + r2[2] * b[2] + t2[0];
+        let y = r2[3] * b[0] + r2[4] * b[1] + r2[5] * b[2] + t2[1];
+        let z = r2[6] * b[0] + r2[7] * b[1] + r2[8] * b[2] + t2[2];
+        let e = ((x - crushed[4][0]).powi(2) + (y - crushed[4][1]).powi(2) + (z - crushed[4][2]).powi(2)).sqrt();
+        assert!(e > RIGID_TOL, "crush residual {e}");
+    }
+
+    #[test]
     fn autofix_remembers_capped_damage_and_skips_rigid_parts() {
         let bind = [0.0f32, 0.0, 0.75];
         // 40 cm crush: remembered with depth capped at 12 cm, pointing toward the dent.
@@ -3055,5 +3362,28 @@ mod tests {
         assert_eq!(buf[1], base[1], "unlisted vertex must stay untouched");
         assert!((buf[2][0] - base[2][0]).abs() < 1e-5);
         assert_eq!(delta, [[0.0; 3]; 3]);
+    }
+
+    #[test]
+    fn solver_strip_and_reapply_keep_bass_out_of_the_game_solver() {
+        // base + our delta -> solver strip gives the clean base back; the solver may transform the
+        // base; re-applying adds the same delta on top; the next strip returns the transformed base.
+        let base = [1.0f32, 2.0, 3.0];
+        let delta = [0.004f32, -0.006, 0.008];
+        let written = add_delta(base, delta).unwrap();
+        let (stripped, keep, err) = solver_strip_vertex(written, written, delta);
+        assert!(keep && err < 1e-6);
+        let clean = stripped.unwrap();
+        assert!((clean[0] - base[0]).abs() < 1e-6 && (clean[1] - base[1]).abs() < 1e-6 && (clean[2] - base[2]).abs() < 1e-6);
+        let moved_base = [clean[0] + 0.25, clean[1] - 0.10, clean[2] + 0.05]; // the game's solver moved it
+        let reapplied = add_delta(moved_base, delta).unwrap();
+        let (again, keep2, err2) = solver_strip_vertex(reapplied, reapplied, delta);
+        assert!(keep2 && err2 < 1e-6);
+        let clean2 = again.unwrap();
+        assert!((clean2[0] - moved_base[0]).abs() < 1e-6 && (clean2[1] - moved_base[1]).abs() < 1e-6 && (clean2[2] - moved_base[2]).abs() < 1e-6);
+        // A vertex the game changed before the pass keeps the game's value and drops our delta.
+        let changed = [base[0] + 0.5, base[1], base[2]];
+        let (none, keep3, err3) = solver_strip_vertex(changed, written, delta);
+        assert!(none.is_none() && !keep3 && err3 > STRIP_TOL);
     }
 }

@@ -143,6 +143,7 @@ struct Link {
     last_bass_amount: f32,          // last shake amount emitted to the Luau camera shake
     last_bass_active: bool,         // whether the bass event stream was active on the previous tick
     last_bass_emit: Instant,
+    proc_cmd_said: bool,            // the picked-process source already logged that transport keys are ignored
 }
 
 static FILES_STARTED: AtomicBool = AtomicBool::new(false);
@@ -171,6 +172,7 @@ impl Link {
 fn run() {
     // Core Audio (inject.rs, Spotify's session volume) needs COM on this thread; WinRT works in the same MTA
     unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
+    crate::inject::start_watcher();
     let toml = std::fs::read_to_string(crate::our_dir().join("vi_ultimate_radio.toml")).unwrap_or_default();
     let lufs = toml_num(&toml, "local_files_lufs").filter(|v| (-30.0..=-5.0).contains(v)).unwrap_or(-14.0);
     let loud = crate::loud::Loud::new(toml_bool(&toml, "normalize_local_files").unwrap_or(true), lufs);
@@ -190,7 +192,7 @@ fn run() {
                        manual_pause: false, source_id: String::new(), session_seen: false,
                        session_missing_since: None, last_session: None, ever_played: false, play_req_at: None, play_reqs: 0,
                        last_wheel_open: false, last_wheel_sent: Instant::now(), last_bass_seq: 0, bass_fresh_at: None, last_bass_amount: 0.0, last_bass_active: false,
-                       last_bass_emit: Instant::now() };
+                       last_bass_emit: Instant::now(), proc_cmd_said: false };
     crate::source::ensure_autostart();
     l.pause_on_start = toml_bool(&toml, "pause_on_start").unwrap_or(true);
     if l.pause_on_start { l.start_check = Some(Instant::now() + START_CHECK); } else { log(&format!("link: pause_on_start = false: {} playing outside the game is left alone", crate::source::label())); }
@@ -242,6 +244,7 @@ fn run() {
     l.loud.finish();
     l.mgr = None;
     l.vol.shutdown();
+    crate::inject::stop_watcher();
     drop(l);
     unsafe { windows::Win32::System::Com::CoUninitialize(); }
 }
@@ -421,6 +424,7 @@ impl Link {
         self.ever_played = false;
         self.play_req_at = None;
         self.play_reqs = 0;
+        self.proc_cmd_said = false;
         if had_old && !old_still_playing {
             // The old app was paused (or already paused): its own volume can go back.
             self.vol.source_stopped();
@@ -458,6 +462,7 @@ impl Link {
     }
 
     fn tick(&mut self) -> windows::core::Result<()> {
+        if crate::vise_bridge::take_procs_request() { crate::vise_bridge::emit_procs(); }
         let image = crate::image_base();
         let (want, on, paused) = self.radio_state(image);
         let wheel_open = crate::pad::radio_wheel_open();
@@ -568,29 +573,39 @@ impl Link {
         let mut picked: Option<Session> = None;
         if requested.eq_ignore_ascii_case("auto") {
             let order = crate::source::auto_order();
-            // 1) an actively playing registered session wins, by source_order
-            'pick_playing: for def in &order {
+            let last = crate::source::last_used();
+            // 1) an actively playing registered session wins: the source used last goes first,
+            // then the configured source_order. This keeps auto on the source the user actually
+            // listens to (e.g. a browser) instead of jumping to the default one.
+            let mut candidates: Vec<&'static crate::source::SourceDef> = Vec::new();
+            if let Some(d) = last.as_deref().and_then(crate::source::find) { candidates.push(d); }
+            for d in &order {
+                if !candidates.iter().any(|x| x.id == d.id) { candidates.push(d); }
+            }
+            'pick_playing: for def in &candidates {
                 for i in 0..n {
                     let s = sessions.GetAt(i)?;
                     if !crate::source::session_matches(&s, def.id) { continue; }
                     let playing = s.GetPlaybackInfo().ok().and_then(|p| p.PlaybackStatus().ok()).map(|st| st == Status::Playing).unwrap_or(false);
                     if playing {
                         crate::source::set_current(def.id);
+                        crate::source::remember_used(def.id);
                         picked = Some(s);
                         break 'pick_playing;
                     }
                 }
             }
-            // 2) no playing session: use the configured / autostart source (its paused
-            // session, or wait for / start it if the app is running without one). Do not
-            // silently pick a paused session of another player.
+            // 2) no playing session: stay on the last used source (its paused session, or wait
+            // for it), else the configured / autostart source. Do not silently pick a paused
+            // session of another player.
             if picked.is_none() {
-                let pref = crate::source::preferred_source();
+                let pref = last.unwrap_or_else(crate::source::preferred_source);
                 if let Some(d) = crate::source::find(&pref) {
                     for i in 0..n {
                         let s = sessions.GetAt(i)?;
                         if crate::source::session_matches(&s, d.id) {
                             crate::source::set_current(d.id);
+                            crate::source::remember_used(d.id);
                             picked = Some(s);
                             break;
                         }
@@ -612,8 +627,13 @@ impl Link {
                 if picked.is_some() { break; }
             }
         }
-        // The selected source is running but has no media session right now.
+        // A picked process ("Any running app" in the F8 Sources tab) without a Windows media session:
+        // its own audio activity drives playback (tick_process); with a session it takes the normal path.
         let picked_id = crate::source::current_id();
+        if picked.is_none() && crate::source::is_process_source(picked_id) && crate::source::is_running(picked_id) {
+            return self.tick_process(&sessions, want, on, paused, hook, skips, grace);
+        }
+        // The selected source is running but has no media session right now.
         if picked.is_none() && crate::source::is_running(picked_id) {
             self.switch_source(&sessions, picked_id);
             let since = *self.session_missing_since.get_or_insert_with(Instant::now);
@@ -810,7 +830,7 @@ impl Link {
         }
         if want && playing {
             self.manual_pause = false;
-            if !self.ours_playing {
+            if !self.ours_playing && hook {
                 // Took over a source that is already playing: lower it now and re-check briefly to catch a
                 // fresh audio session / Windows volume ramp.
                 self.vol.recheck_after_play();
@@ -933,6 +953,74 @@ impl Link {
         let (st_title, st_artist) = self.last_song.clone();
         crate::ui_update(&st_title, &st_artist, status_name(status));
         crate::vise_bridge::emit_state_if_changed(&st_title, &st_artist, status_name(status));
+        Ok(())
+    }
+}
+
+impl Link {
+    /// A picked process source (`proc`) without a Windows media session: the app's captured audio
+    /// activity decides whether it plays, its main window title is shown as the track, and its sound
+    /// is lowered and fed through the station like any other source. Such an app cannot be paused,
+    /// started or skipped by the mod: leaving the station gives its desktop volume back.
+    fn tick_process(&mut self, sessions: &IVectorView<Session>, want: bool, on: bool, paused: bool, hook: bool,
+                    skips: Vec<(Instant, crate::pad::Skip)>, grace: bool) -> windows::core::Result<()> {
+        let src_now = crate::source::current_id().to_string();
+        let source_changed = self.switch_source(sessions, &src_now);
+        self.session_seen = false;
+        self.session_missing_since = None;
+        self.last_session = None;
+        let label = crate::source::label();
+        for cmd in crate::vise_bridge::take_commands() {
+            if matches!(cmd.as_str(), "play" | "pause" | "next" | "prev") && !self.proc_cmd_said {
+                self.proc_cmd_said = true;
+                log(&format!("link: {cmd} ignored: {label} is a picked process (control playback in the app itself)"));
+            }
+        }
+        if !skips.is_empty() { log(&format!("pad: skip ignored ({label} is a picked process)")); }
+        let playing = crate::beat::source_active();
+        let status = if playing { "playing" } else { "paused" };
+        if want && hook && source_changed { self.vol.lower_now(playing); }
+        self.last_playing = playing;
+        crate::dance::MUSIC.store(playing, Ordering::Relaxed);
+        if want && !self.ours_playing { self.was_playing = playing; }
+        if want { self.vol.cancel_restore(); }
+        if want && playing {
+            self.manual_pause = false;
+            if !self.ours_playing && hook { self.vol.recheck_after_play(); }
+            self.ours_playing = true;
+        }
+        if want && !playing {
+            self.ours_playing = false; // an arbitrary app cannot be started by the mod
+        } else if !want && playing && self.ours_playing && !grace {
+            // A picked process without a media session cannot be paused: keep it lowered (inaudible) while
+            // the station is not in use instead of letting it play out loud on the desktop. Its volume
+            // comes back when the app stops/pauses, when the source changes, or when the game exits.
+            if !self.proc_cmd_said {
+                self.proc_cmd_said = true;
+                log(&format!("link: {label} keeps playing silently (a picked process cannot be paused; volume comes back when it stops or the game exits)"));
+            }
+        } else if !want && !playing && self.ours_playing && !grace {
+            self.ours_playing = false;
+            self.vol.source_stopped();
+        } else if !want && !playing && !self.ours_playing && !grace && self.vol.has_saved() {
+            self.vol.source_stopped();
+        }
+        let title = crate::source::process_title().unwrap_or_default();
+        if !title.is_empty() {
+            let raw = (title.clone(), String::new(), String::new(), -1);
+            if raw != self.raw {
+                self.raw = raw;
+                self.all = None;
+                self.read_since = None;
+                self.publish_song(&title, "");
+            }
+        }
+        let paused_tag = if paused { " game_paused" } else { "" };
+        self.state(format!("ours={want} radio_on={on}{paused_tag}{} source={} status={} {title}",
+            if grace { " (grace)" } else { "" }, src_now, status));
+        let (st_title, st_artist) = self.last_song.clone();
+        crate::ui_update(&st_title, &st_artist, status);
+        crate::vise_bridge::emit_state_if_changed(&st_title, &st_artist, status);
         Ok(())
     }
 }

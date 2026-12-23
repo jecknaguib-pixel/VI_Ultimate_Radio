@@ -27,7 +27,7 @@ use crate::log;
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-use windows::core::Interface;
+use windows::core::{implement, Interface, Ref};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
 use windows_sys::Win32::System::Memory::{VirtualProtect, PAGE_READWRITE};
@@ -89,6 +89,107 @@ static INFLIGHT: AtomicU32 = AtomicU32::new(0);
 static VOL_EVENT: AtomicU8 = AtomicU8::new(0);
 /// +1 at each of those changes, for beat.rs's level either side of it (a re-lowering keeps the same capture gain).
 static VOL_GEN: AtomicU32 = AtomicU32::new(0);
+/// True while the station wants the source lowered: a new audio session of the source app is then lowered
+/// the moment Windows creates it (see NewSessionWatch), before its first samples reach the speakers.
+static LOWER_ON: AtomicBool = AtomicBool::new(false);
+/// Original volume/mute of a session that NewSessionWatch lowered at creation, for the saved volume state
+/// the link thread writes on its next lower() (f32 bits; 0 = none).
+static ORPHAN_VOL: AtomicU32 = AtomicU32::new(0);
+static ORPHAN_MUTED: AtomicBool = AtomicBool::new(false);
+static WATCH_STOP: AtomicBool = AtomicBool::new(false);
+static WATCH_THREAD: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
+
+/// Called by Windows (on an audio-engine thread) when an app creates a new audio session. A paused app that
+/// closed its session (Chromium/Electron players do that when idle) starts playback by creating a fresh
+/// session at full volume; lowering it later makes Windows ramp the volume down over ~1 s, which is heard
+/// as a loud burst from the app. Lowering it right here, at creation, keeps it silent from the first sample.
+#[implement(IAudioSessionNotification, windows::Win32::System::Com::IAgileObject)]
+struct NewSessionWatch;
+impl windows::Win32::System::Com::IAgileObject_Impl for NewSessionWatch_Impl {}
+impl IAudioSessionNotification_Impl for NewSessionWatch_Impl {
+    fn OnSessionCreated(&self, newsession: Ref<IAudioSessionControl>) -> windows::core::Result<()> {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            if !LOWER_ON.load(Ordering::Relaxed) { return; }
+            let Some(c) = newsession.as_ref() else { return; };
+            let Ok(c2) = c.cast::<IAudioSessionControl2>() else { return; };
+            let pid = c2.GetProcessId().unwrap_or(0);
+            if pid == 0 || !crate::source::pid_in_current_source(pid) { return; }
+            let Ok(v) = c.cast::<ISimpleAudioVolume>() else { return; };
+            let cur = v.GetMasterVolume().unwrap_or(0.0);
+            if cur > V_LOW * 1.5 {
+                let muted = v.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+                if v.SetMasterVolume(V_LOW, std::ptr::null()).is_ok() {
+                    if muted { let _ = v.SetMute(false, std::ptr::null()); }
+                    ORPHAN_VOL.store(cur.to_bits(), Ordering::Relaxed);
+                    ORPHAN_MUTED.store(muted, Ordering::Relaxed);
+                    VOL_EVENT.store(1, Ordering::Relaxed);
+                    VOL_GEN.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }));
+        Ok(())
+    }
+}
+
+/// Start of the link thread: watch new audio sessions of the source (re-registered every 2 s so a changed
+/// default output device is picked up too).
+pub fn start_watcher() {
+    let mut t = match WATCH_THREAD.lock() { Ok(t) => t, Err(_) => return };
+    if t.is_some() { return; }
+    WATCH_STOP.store(false, Ordering::SeqCst);
+    match std::thread::Builder::new().name("vi_ultimate_radio sessions".into()).spawn(watch_sessions) {
+        Ok(h) => *t = Some(h),
+        Err(e) => log(&format!("inject: session watcher spawn failed: {e}")),
+    }
+}
+
+/// Link thread exit (before the DLL can be unloaded): stop and join the watcher.
+pub fn stop_watcher() {
+    WATCH_STOP.store(true, Ordering::SeqCst);
+    let h = WATCH_THREAD.lock().ok().and_then(|mut t| t.take());
+    if let Some(h) = h { let _ = h.join(); }
+}
+
+fn watch_sessions() {
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        let notif: IAudioSessionNotification = NewSessionWatch.into();
+        let mut mgr: Option<IAudioSessionManager2> = None;
+        let mut dev_id = String::new();
+        while !WATCH_STOP.load(Ordering::SeqCst) {
+            // (Re)register only when the default output device appears or changes: re-registering in a loop
+            // would leave short gaps without notifications.
+            let cur = (|| -> Option<(String, IMMDevice)> {
+                let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+                let dev = en.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+                let idp = dev.GetId().ok()?;
+                let id = idp.to_string().unwrap_or_default();
+                windows::Win32::System::Com::CoTaskMemFree(Some(idp.0 as *const _));
+                Some((id, dev))
+            })();
+            if let Some((id, dev)) = cur {
+                if mgr.is_none() || id != dev_id {
+                    if let Some(m) = mgr.take() { let _ = m.UnregisterSessionNotification(&notif); }
+                    if let Ok(m) = dev.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) {
+                        if m.RegisterSessionNotification(&notif).is_ok() {
+                            // Windows discards new-session notifications until the enumerator has been read once.
+                            if let Ok(se) = m.GetSessionEnumerator() { let _ = se.GetCount(); }
+                            log("inject: session watcher registered on the default output");
+                            mgr = Some(m);
+                            dev_id = id;
+                        }
+                    }
+                }
+            }
+            for _ in 0..25 {
+                if WATCH_STOP.load(Ordering::SeqCst) { break; }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        }
+        if let Some(m) = mgr { let _ = m.UnregisterSessionNotification(&notif); }
+        windows::Win32::System::Com::CoUninitialize();
+    }
+}
 
 /// Interleaved stereo f32 bits. Relaxed atomics (plain moves on x86): if the capture ever laps a stalled reader,
 /// that block is torn audio, never a data race.
@@ -525,6 +626,7 @@ pub fn stats() -> String {
 fn vol_file() -> std::path::PathBuf { crate::our_dir().join("vi_ultimate_radio_volume.txt") }
 
 pub(crate) fn source_pids(id: &str) -> Vec<u32> {
+    if crate::source::is_process_source(id) { return crate::source::process_tree_pids(); }
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
     let mut out = Vec::new();
@@ -591,8 +693,11 @@ impl SourceVolume {
         let lock = FileLock::take();
         // no lock: an older guard is restoring right now; the file stays its job
         if let (Some(_), Ok(t)) = (&lock, std::fs::read_to_string(vol_file())) {
-            let (v, m) = parse_saved(&t);
+            let (mut v, m) = parse_saved(&t);
             let src = saved_source_id(&t).unwrap_or_else(|| crate::source::current_id().to_string());
+            // A file saved while the app was already at our -80 dB sentinel (an older run that took the lowered
+            // value for the original volume) must not put the same silence back: restore full volume instead.
+            if v > 0.0 && v <= V_LOW * 1.5 { v = 1.0; }
             s.saved = Some((v, m));
             s.saved_source = Some(src.clone());
             log(&format!("inject: {} volume was left lowered (crash?); putting back {v:.2}", crate::source::find(&src).map(|d| d.label).unwrap_or(&src)));
@@ -603,7 +708,35 @@ impl SourceVolume {
         }
         drop(lock);
         if s.saved.is_some() { s.restore_now(); }
+        if s.saved.is_none() { unsafe { s.heal_stale(); } }
         s
+    }
+
+    /// Put back sessions left at our -80 dB sentinel (V_LOW) with no volume file: an older run that crashed or
+    /// whose exit guard was killed left the app at -80 dB, and Windows remembers the per-app volume across app
+    /// restarts (so restarting the player alone stays silent). A real mixer value is never this low (the
+    /// slider's smallest non-zero step is 1% = 0.01), so only our own lowering matches. Muted/zero sessions are
+    /// the user's own and are left alone.
+    unsafe fn heal_stale(&self) {
+        use windows::Win32::Media::Audio::*;
+        use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+        let Ok(en) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return };
+        let Ok(col) = en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else { return };
+        let mut healed = 0u32;
+        for i in 0..col.GetCount().unwrap_or(0) {
+            let Ok(dev) = col.Item(i) else { continue };
+            let Ok(mgr) = dev.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else { continue };
+            let Ok(se) = mgr.GetSessionEnumerator() else { continue };
+            for j in 0..se.GetCount().unwrap_or(0) {
+                let Ok(c) = se.GetSession(j) else { continue };
+                let Ok(v) = c.cast::<ISimpleAudioVolume>() else { continue };
+                let Ok(cur) = v.GetMasterVolume() else { continue };
+                if cur > 0.0 && cur <= V_LOW * 1.5 && v.SetMasterVolume(1.0, std::ptr::null()).is_ok() { healed += 1; }
+            }
+        }
+        if healed > 0 {
+            log(&format!("inject: put back {healed} app volume(s) left at -80 dB by an earlier run (no volume file)"));
+        }
     }
 
     /// Called every link tick: `on` = our station plays and the hook is in; `grace` = the player just left it and
@@ -635,6 +768,7 @@ impl SourceVolume {
                 unsafe { self.lower(playing); }
             }
         } else {
+            LOWER_ON.store(false, Ordering::SeqCst);
             if FEED.swap(false, Ordering::SeqCst) { log("inject: feeding off"); }
             // Restore only once the link thread confirmed the source was paused (source_stopped): restoring while the
             // app still plays would make it audible at full volume on the desktop.
@@ -650,6 +784,7 @@ impl SourceVolume {
     /// The link thread confirmed the source is no longer playing for the station (paused, stopped or handed back):
     /// put its own volume back after a short delay so the tail is not heard.
     pub fn source_stopped(&mut self) {
+        LOWER_ON.store(false, Ordering::SeqCst);
         if FEED.swap(false, Ordering::SeqCst) { log("inject: feeding off"); }
         if self.saved.is_some() && self.restore_due.is_none() {
             self.restore_due = Some(Instant::now() + Duration::from_millis(600));
@@ -683,6 +818,10 @@ impl SourceVolume {
 
     unsafe fn lower(&mut self, playing: bool) -> bool {
         let src = crate::source::current_id().to_string();
+        LOWER_ON.store(false, Ordering::SeqCst);
+        let orphan = f32::from_bits(ORPHAN_VOL.swap(0, Ordering::Relaxed));
+        let orphan_muted = ORPHAN_MUTED.swap(false, Ordering::Relaxed);
+        let orphan_ok = orphan.is_finite() && orphan > V_LOW * 1.5;
         if let Some(prev) = self.saved_source.as_deref() {
             if !prev.eq_ignore_ascii_case(&src) {
                 // the menu switched sources while the old one was lowered: put the old one back first.
@@ -709,27 +848,39 @@ impl SourceVolume {
                 }
             }
         }
+        // Committed to this source: from now on new sessions of the app are lowered at creation.
+        LOWER_ON.store(true, Ordering::SeqCst);
         let sess = source_sessions(&src);
         if sess.is_empty() { return false; }
+        // changed: an effective volume change (Windows ramps it, wait HOLD before feeding); took: the session
+        // was already at our -80 dB sentinel (lowered at creation by the watcher, or left over from before).
         let mut changed = false;
+        let mut took = false;
         for v in &sess {
             let Ok(cur) = v.GetMasterVolume() else { continue };
             // muted (in the volume mixer) silences the capture too: unmute while we play, mute again after
             let Ok(muted) = v.GetMute().map(|b| b.as_bool()) else { continue };
-            if cur > V_LOW * 1.5 || muted {
-                if self.saved.is_none() {
-                    // never lower without the recovery file: no lock now, try again at the next tick
-                    let Some(_lock) = FileLock::take() else { return false };
-                    let keep = cur;
-                    // no file = nothing could put the volume back after the game exits: then do not lower at all
-                    if let Err(e) = std::fs::write(vol_file(), saved_line(keep, muted, self.hand_back, &src)) {
-                        if !WRITE_WARNED.swap(true, Ordering::Relaxed) { log(&format!("inject: cannot write the volume file ({e}); source is not lowered")); }
-                        return false;
-                    }
-                    self.written = self.hand_back;
-                    self.saved = Some((keep, muted));
-                    self.saved_source = Some(src.clone());
-                    spawn_guard();
+            // Already at our -80 dB sentinel with nothing saved: the session watcher lowered this new session
+            // at creation (its original volume is in orphan) or an earlier run left the app at -80 dB.
+            let stale = self.saved.is_none() && cur > 0.0 && cur <= V_LOW * 1.5;
+            if (cur > V_LOW * 1.5 || muted || stale) && self.saved.is_none() {
+                // never lower without the recovery file: no lock now, try again at the next tick
+                let Some(_lock) = FileLock::take() else { return false };
+                let (keep, keep_muted) = if stale {
+                    if orphan_ok { (orphan, orphan_muted) } else { (1.0, false) }
+                } else { (cur, muted) };
+                // no file = nothing could put the volume back after the game exits: then do not lower at all
+                if let Err(e) = std::fs::write(vol_file(), saved_line(keep, keep_muted, self.hand_back, &src)) {
+                    if !WRITE_WARNED.swap(true, Ordering::Relaxed) { log(&format!("inject: cannot write the volume file ({e}); source is not lowered")); }
+                    return false;
+                }
+                self.written = self.hand_back;
+                self.saved = Some((keep, keep_muted));
+                self.saved_source = Some(src.clone());
+                spawn_guard();
+                if stale {
+                    took = true;
+                    log(&format!("inject: {} session was lowered at creation (restore to {:.2})", crate::source::label(), keep));
                 }
             }
             if cur > V_LOW * 1.5 || muted {
@@ -745,6 +896,8 @@ impl SourceVolume {
             log(&format!("inject: {} lowered to {V_LOW} (was {:.2}); its audio goes through the game", crate::source::label(), self.saved.map_or(1.0, |s| s.0)));
             VOL_EVENT.store(1, Ordering::Relaxed);
             VOL_GEN.fetch_add(1, Ordering::Relaxed);
+        } else if took {
+            self.lowered_at = Some(Instant::now());
         }
         let lowered_ours = self.saved.is_some() && self.saved_source.as_deref().map(|s| s.eq_ignore_ascii_case(&src)).unwrap_or(false);
         if lowered_ours {
@@ -758,6 +911,7 @@ impl SourceVolume {
     }
 
     fn restore_now(&mut self) {
+        LOWER_ON.store(false, Ordering::SeqCst);
         FEED.store(false, Ordering::SeqCst);
         COMP.store(1f32.to_bits(), Ordering::SeqCst);
         let (v, muted) = self.saved.unwrap_or((1.0, false));
@@ -784,6 +938,7 @@ impl SourceVolume {
 
     /// Link thread exit (unload): put the volume back now.
     pub fn shutdown(&mut self) {
+        LOWER_ON.store(false, Ordering::SeqCst);
         FEED.store(false, Ordering::SeqCst);
         if self.saved.is_some() { self.restore_now(); }
     }
@@ -1061,8 +1216,12 @@ pub unsafe extern "system" fn vi_guard(_hwnd: usize, _hinst: usize, cmd: *const 
     }
     let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
     let mut paused = false;
-    // Spotify may be closed right now: keep trying for a while (it gets its session back when it plays again)
-    for _ in 0..2400 {
+    let mut waiting = false;
+    // The player may be closed when the game exits (it gets its session back when it starts again). Windows
+    // remembers the per-app volume across restarts, so the guard stays up to 7 days: the app's next audio
+    // session is put back to the saved volume as soon as it appears.
+    const GUARD_TRIES: u32 = 7 * 24 * 3600 / 3;
+    for _ in 0..GUARD_TRIES {
         let done = match FileLock::take() {
             None => false, // busy: try again after the sleep
             Some(lock) => match std::fs::read_to_string(vol_file()) {
@@ -1091,6 +1250,10 @@ pub unsafe extern "system" fn vi_guard(_hwnd: usize, _hinst: usize, cmd: *const 
                         let label = crate::source::find(&src).map(|d| d.label).unwrap_or("source");
                         log(&format!("guard: game {pid} exited with {label} lowered; volume back to {v:.2}{}",
                             if saved_hand_back(&t) { " (left playing: it was playing before the station took it)" } else { "" }));
+                    } else if sess.is_empty() && !waiting {
+                        waiting = true;
+                        let label = crate::source::find(&src).map(|d| d.label).unwrap_or("source");
+                        log(&format!("guard: game {pid} exited while {label} is not running; its volume comes back when the app starts"));
                     }
                     ok
                 }
