@@ -270,13 +270,14 @@ struct Dsp {
     p_atk: f32,
     p_rel: f32,
     onset_max: f32,
+    prev_onset: f32,
     // tempo
     onset_ring: [f32; TEMPO_WIN],
     onset_pos: usize,
     blocks: u32,
     bpm: f32,
     conf: f32,
-    beat_timer: f32,
+    beat_phase: f32,
     beat_pulse: f32,
     // sustained energy
     mean_comb: f32,
@@ -294,6 +295,40 @@ struct Dsp {
     out_beat: f32,
     out_bpm: f32,
     out_conf: f32,
+}
+
+/// Beat-clock re-sync gate: only a rising edge of the transient envelope counts as an onset.
+/// A sustained high level (bass-heavy tracks keep punch above 0.35 for long stretches) must not
+/// re-trigger the beat clock every block.
+#[inline]
+fn onset_resync(onset_now: f32, prev_onset: f32) -> bool {
+    onset_now > 0.35 && onset_now > prev_onset + 0.06
+}
+
+/// Analyzer beat clock: a pulse fired once per beat at the measured tempo (`bpm`, when `conf` is
+/// meaningful), with a soft phase lock to onset edges. A real beat onset near the predicted beat
+/// nudges the phase toward it (and fires the pulse when it lands within 0.12 cycle); syncopated
+/// hits outside the 0.28-cycle capture window (8th/16th-note 808 notes) are ignored so they cannot
+/// double the pulse rate. Pure, unit-tested.
+fn beat_clock_step(phase: &mut f32, pulse: &mut f32, dt: f32, bpm: f32, conf: f32, onset_edge: bool) -> f32 {
+    if conf > 0.2 && bpm > 80.0 {
+        let period = 60.0 / bpm;
+        *phase += dt / period;
+        if *phase >= 1.0 { *phase -= 1.0; *pulse = 1.0; }
+        if onset_edge {
+            let err = if *phase > 0.5 { *phase - 1.0 } else { *phase };
+            if err.abs() < 0.28 {
+                *phase -= 0.35 * err;
+                if *phase < 0.0 { *phase += 1.0; }
+                if err.abs() < 0.12 { *phase = 0.0; *pulse = 1.0; }
+            }
+        }
+        *pulse *= (-dt / 0.09).exp();
+    } else {
+        *phase = 0.0;
+        *pulse *= (-dt / 0.03).exp();
+    }
+    pulse.clamp(0.0, 1.0)
 }
 
 impl Dsp {
@@ -340,12 +375,13 @@ impl Dsp {
             p_atk: 1.0 - (-HOP_DT / PUNCH_ATTACK_S).exp(),
             p_rel: 1.0 - (-HOP_DT / PUNCH_RELEASE_S).exp(),
             onset_max: 0.0,
+            prev_onset: 0.0,
             onset_ring: [0.0; TEMPO_WIN],
             onset_pos: 0,
             blocks: 0,
             bpm: 0.0,
             conf: 0.0,
-            beat_timer: 0.0,
+            beat_phase: 0.0,
             beat_pulse: 0.0,
             mean_comb: 0.0,
             energy: 0.0,
@@ -388,12 +424,13 @@ impl Dsp {
         self.punch_raw = 0.0;
         self.punch = 0.0;
         self.onset_max = 0.0;
+        self.prev_onset = 0.0;
         self.onset_ring = [0.0; TEMPO_WIN];
         self.onset_pos = 0;
         self.blocks = 0;
         self.bpm = 0.0;
         self.conf = 0.0;
-        self.beat_timer = 0.0;
+        self.beat_phase = 0.0;
         self.beat_pulse = 0.0;
         self.mean_comb = 0.0;
         self.energy = 0.0;
@@ -645,30 +682,18 @@ impl Dsp {
 
         // Onset history + tempo / beat clock (block rate 187.5 Hz).
         let onset_now = punch_out.max(click_out);
+        // Only a rising edge counts as an onset; a sustained high envelope (bass-heavy tracks keep
+        // punch above 0.35 for long stretches) used to re-trigger the beat clock every block and
+        // pin `beat` near 1.0 instead of pulsing at the tempo.
+        let onset_edge = onset_resync(onset_now, self.prev_onset);
+        self.prev_onset = onset_now;
         self.onset_ring[self.onset_pos] = onset_now;
         self.onset_pos = (self.onset_pos + 1) % TEMPO_WIN;
         self.blocks = self.blocks.saturating_add(1);
         if self.blocks >= (TEMPO_WIN as u32) && self.blocks % TEMPO_PERIOD == 0 {
             self.update_tempo();
         }
-        if self.conf > 0.2 && self.bpm > 80.0 {
-            let period = 60.0 / self.bpm;
-            if self.beat_timer <= 0.0 && self.beat_pulse < 0.05 {
-                self.beat_timer = period;
-            }
-            self.beat_timer -= BLOCK_DT;
-            if onset_now > 0.35 && self.beat_timer > 0.35 * period {
-                self.beat_timer = 0.0;
-            }
-            if self.beat_timer <= 0.0 {
-                self.beat_timer += period;
-                self.beat_pulse = 1.0;
-            }
-            self.beat_pulse *= (-BLOCK_DT / 0.09).exp();
-        } else {
-            self.beat_pulse *= (-BLOCK_DT / 0.03).exp();
-            self.beat_timer = 0.0;
-        }
+        beat_clock_step(&mut self.beat_phase, &mut self.beat_pulse, BLOCK_DT, self.bpm, self.conf, onset_edge);
         self.onset_max = 0.0;
 
         self.out_sub = lvl_sub;
@@ -944,6 +969,55 @@ mod tests {
         assert_eq!(level_from_rms(0.0), 0.0);
         assert!((level_db(0.1, -22.0, 2.0) - 1.0 / 12.0).abs() < 1e-5);
         assert!((level_db(1.0, -12.0, 12.0) - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn beat_resync_needs_a_rising_onset() {
+        assert!(onset_resync(0.80, 0.20));
+        assert!(onset_resync(0.40, 0.30));
+        // Sustained high envelope: no re-trigger.
+        assert!(!onset_resync(0.94, 0.94));
+        assert!(!onset_resync(0.90, 0.86));
+        assert!(!onset_resync(0.20, 0.10));
+    }
+
+    #[test]
+    fn beat_clock_pulses_once_per_beat_even_with_offbeat_hits() {
+        // 126 BPM (period 0.476 s): onsets on every beat and every off-beat 8th note must still give
+        // one pulse per beat, not one per onset and not a pinned-high envelope.
+        let (mut ph, mut pu) = (0.0f32, 0.0f32);
+        let period = 60.0 / 126.0;
+        let mut peaks = 0;
+        let mut high = false;
+        let mut t = 0.0f32;
+        let mut next_on = 0.0f32;
+        let mut high_blocks = 0;
+        let n = (4.0 / BLOCK_DT) as usize;
+        for _ in 0..n {
+            let mut edge = false;
+            if t >= next_on {
+                edge = true;
+                next_on += period * 0.5; // beat, off-beat, beat, off-beat ...
+            }
+            let b = beat_clock_step(&mut ph, &mut pu, BLOCK_DT, 126.0, 0.8, edge);
+            if b > 0.7 && !high { peaks += 1; high = true; }
+            if b < 0.3 { high = false; }
+            if b > 0.5 { high_blocks += 1; }
+            t += BLOCK_DT;
+        }
+        // 4 s at 126 BPM = 8.4 beats: 7..10 pulses, never ~17 (one per 8th note).
+        assert!((7..=10).contains(&peaks), "peaks {peaks}");
+        assert!(high_blocks * 4 < n, "beat pinned high: {high_blocks}/{n}");
+        // No onsets at all: the clock still fires at the tempo.
+        let (mut ph2, mut pu2) = (0.0f32, 0.0f32);
+        let mut peaks2 = 0;
+        let mut high2 = false;
+        for _ in 0..n {
+            let b = beat_clock_step(&mut ph2, &mut pu2, BLOCK_DT, 126.0, 0.8, false);
+            if b > 0.7 && !high2 { peaks2 += 1; high2 = true; }
+            if b < 0.3 { high2 = false; }
+        }
+        assert!((7..=10).contains(&peaks2), "free-running peaks {peaks2}");
     }
 
     #[test]

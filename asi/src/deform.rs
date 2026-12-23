@@ -436,6 +436,7 @@ struct DentState {
     ov: [f32; 4],
     beat_phase: f32,
     beat_pulse: f32,
+    beat_prev: f32,
     env_slow: f32,
     sub_slow: f32,
     kick_slow: f32,
@@ -475,7 +476,7 @@ static DENT: LazyLock<Mutex<DentState>> = LazyLock::new(|| Mutex::new(DentState 
     extra: Vec::new(), glass_set: false, bbox: [0.0; 6],
     part_mode: Vec::new(), part_xf: Vec::new(), part_rot: Vec::new(), repair_any: false, pub_off: 0.0, scan: Vec::new(),
     weights_ready: false, groups: 0, static_parts: 0, calib: [GroupCalib::default(); 4],
-    moved_g: [0; 4], max_g: [0.0; 4], dead_t: [0.0; 4], ox: [0.0; 4], ov: [0.0; 4], beat_phase: 0.0, beat_pulse: 0.0,
+    moved_g: [0; 4], max_g: [0.0; 4], dead_t: [0.0; 4], ox: [0.0; 4], ov: [0.0; 4], beat_phase: 0.0, beat_pulse: 0.0, beat_prev: 0.0,
     env_slow: 0.0, sub_slow: 0.0, kick_slow: 0.0, have_time: false, last_call: Instant::now(),
     active: false, dumped: false, last_force: None, calls: 0, forces: 0,
     prev_max: 0.0, committed_nonzero: false, committed_touched: 0,
@@ -487,6 +488,9 @@ static DENT: LazyLock<Mutex<DentState>> = LazyLock::new(|| Mutex::new(DentState 
 /// render-side container update (vtable+0x18) is expensive, so the deformed vertex array is
 /// published at this rate instead of on every update (25 Hz still looks smooth).
 static UPLOAD_MS: AtomicU64 = AtomicU64::new(40);
+/// `bass_fg_fix` config key, read once at install: when a frame-generation module is loaded this
+/// switches the deformation oscillators to the low-frequency FG profile.
+static FG_FIX_ON: AtomicBool = AtomicBool::new(true);
 // timing diagnostics (per-second averages in the log): our inject and strip work, and op_cmd (50 Hz events)
 static OP_NS: AtomicU64 = AtomicU64::new(0);
 static OP_N: AtomicU64 = AtomicU64::new(0);
@@ -630,6 +634,24 @@ fn group_drive(sub_g: f32, kick_g: f32, click_g: f32, punch_g: f32, beat_g: f32,
         0.30 * kick_g + 0.55 * kick_hp + 0.9 * punch_g,
         (0.35 + 0.65 * buzz.clamp(0.0, 1.0)) * (1.3 * click_g + 0.5 * punch_g),
     ]
+}
+
+/// Modal frequencies (Hz) of the four response groups (roof, bonnet/boot, doors/wings, bumpers).
+/// Without frame generation the panels keep their original 2/4/6/8 Hz. With FG the vertex flex has
+/// no motion vectors and the generator interpolates linearly between base frames, so a 6-8 Hz flex
+/// sampled at 30-35 base fps (4-5 frames per cycle, 16-29% linear-interpolation error) turns into
+/// fast jitter/smear. In FG mode the frequencies follow the base fps at low ratios instead (the
+/// error (2*pi*f*dt)^2/8 depends only on the base frame interval, not on the 2x..6x multiplier),
+/// with caps so the panels never look frantic on a high-refresh base.
+const FG_MODAL_RATIO: [f32; 4] = [0.038, 0.058, 0.080, 0.102];
+const FG_MODAL_CAP: [f32; 4] = [2.3, 3.1, 3.8, 4.3];
+fn modal_freqs(dt: f32, fg: bool) -> [f32; 4] {
+    if !fg { return [2.0, 4.0, 6.0, 8.0]; }
+    let d = if dt > 0.0002 && dt.is_finite() { dt } else { 1.0 / 33.0 };
+    let fps = (1.0 / d).clamp(15.0, 120.0);
+    let mut f = [0.0f32; 4];
+    for g in 0..4 { f[g] = (FG_MODAL_RATIO[g] * fps).clamp(0.8, FG_MODAL_CAP[g]); }
+    f
 }
 
 /// BPM-synced beat pulse step (pure, unit-tested). The analyzer's beat envelope locks the phase on
@@ -1526,7 +1548,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
             st.part_mode.clear(); st.part_xf.clear(); st.part_rot.clear(); st.repair_any = false; st.pub_off = 0.0;
             st.active = false; st.calib = [GroupCalib::default(); 4];
             st.moved_g = [0; 4]; st.max_g = [0.0; 4]; st.dead_t = [0.0; 4];
-            st.ox = [0.0; 4]; st.ov = [0.0; 4]; st.beat_phase = 0.0; st.beat_pulse = 0.0;
+            st.ox = [0.0; 4]; st.ov = [0.0; 4]; st.beat_phase = 0.0; st.beat_pulse = 0.0; st.beat_prev = 0.0;
             st.env_slow = 0.0; st.sub_slow = 0.0; st.kick_slow = 0.0;
             st.have_time = false; st.last_force = None; st.prev_max = 0.0;
             st.committed_nonzero = false; st.committed_touched = 0;
@@ -1587,6 +1609,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
         st.active = true;
         st.have_time = false;
         st.ox = [0.0; 4]; st.ov = [0.0; 4];
+        st.beat_prev = beat;
         st.env_slow = env; st.sub_slow = sub; st.kick_slow = kick;
         st.last_force = None;
     }
@@ -1635,7 +1658,14 @@ unsafe fn inject_target(container: usize, t0: Instant) {
     let kick_g = (kick * gate_g).clamp(0.0, 1.0);
     let punch_g = (punch * gate_g).clamp(0.0, 1.0);
     let click_g = (click * gate_g).clamp(0.0, 1.0);
-    let beat_raw = beat_step(&mut st.beat_phase, &mut st.beat_pulse, dt, bpm, conf, beat);
+    // Beat pulse: the analyzer's beat envelope is a decaying pulse fired on its beat clock; the local
+    // phase keeps a steady pulse at the measured BPM between frames. Re-lock the local phase only on
+    // a rising edge of the analyzer beat (a real onset), not on a sustained high level, and let the
+    // returned drive keep the full analyzer pulse level.
+    let beat_rise = beat > 0.5 && beat > st.beat_prev + 0.05;
+    st.beat_prev = beat;
+    let beat_pulse_raw = beat_step(&mut st.beat_phase, &mut st.beat_pulse, dt, bpm, conf, if beat_rise { beat } else { 0.0 });
+    let beat_raw = beat.max(beat_pulse_raw);
     let beat_g = (beat_raw * gate_g).clamp(0.0, 1.0);
     st.env_slow += (env_g - st.env_slow) * (dt * 1.5).min(1.0);
     st.sub_slow += (sub_g - st.sub_slow) * (dt * 1.7).min(1.0);
@@ -1651,7 +1681,8 @@ unsafe fn inject_target(container: usize, t0: Instant) {
     // Per-car calibration: a group that this car does not have (no usable vertices) hands its
     // drive to a present neighbour so the bass still shows on the panels the car does have.
     apply_reroute(&mut drive, &st.calib);
-    let freq = [2.0f32, 4.0, 6.0, 8.0];
+    let fg_on = FG_FIX_ON.load(Ordering::Relaxed) && crate::vise_bridge::fg_loaded();
+    let freq = modal_freqs(dt, fg_on);
     let damp = [0.55f32, 0.35, 0.20, 0.12];
     if dt > 0.0002 {
         let n = ((dt / 0.004).ceil() as usize).clamp(1, 64);
@@ -1967,12 +1998,12 @@ unsafe fn inject_target(container: usize, t0: Instant) {
         let str_us = st.strip_ns / n / 1000;
         let vq_n = crate::probe::VQ_N.swap(0, Ordering::Relaxed);
         let vq_ms = crate::probe::VQ_NS.swap(0, Ordering::Relaxed) / 1_000_000;
-        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} g_moved [{},{},{},{}] g_cm [{:.2},{:.2},{:.2},{:.2}] dirty {dirty_n} heal {} off_cm {:.2} dmg_cut {} dmg_fade {} groups {} static {} f4 {f4:#x} f8 {f8} calls {} forces {} p150 {p150:#x} inj_us {inj_us} str_us {str_us} strip_mis {} strip_mm {:.2} vq_ms {vq_ms} vq_n {vq_n} sstrip {}",
+        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} g_moved [{},{},{},{}] g_cm [{:.2},{:.2},{:.2},{:.2}] dirty {dirty_n} heal {} off_cm {:.2} dmg_cut {} dmg_fade {} groups {} static {} f4 {f4:#x} f8 {f8} calls {} forces {} p150 {p150:#x} inj_us {inj_us} str_us {str_us} strip_mis {} strip_mm {:.2} vq_ms {vq_ms} vq_n {vq_n} sstrip {} fgm {}",
             st.ox[0], st.ox[1], st.ox[2], st.ox[3], sat[0], sat[1], sat[2], sat[3], max_a * 100.0,
             st.moved_g[0], st.moved_g[1], st.moved_g[2], st.moved_g[3],
             st.max_g[0] * 100.0, st.max_g[1] * 100.0, st.max_g[2] * 100.0, st.max_g[3] * 100.0,
             heal_n, max_off * 100.0, st.cut_v, st.fade_v, st.groups, st.static_parts, st.calls, st.forces,
-            st.strip_mismatch, st.strip_err_mm, st.sstrip_n);
+            st.strip_mismatch, st.strip_err_mm, st.sstrip_n, if fg_on { 1 } else { 0 });
         if st.last_msg != msg {
             st.last_log = Instant::now();
             st.last_msg = msg.clone();
@@ -2436,8 +2467,10 @@ pub unsafe fn install(image: usize) -> Result<(), String> {
     }
     let up = crate::source::config_num("deform_upload_ms").filter(|v| v.is_finite() && *v >= 1.0).unwrap_or(40.0) as u64;
     UPLOAD_MS.store(up.clamp(1, 1000), Ordering::Relaxed);
+    let fg_fix = crate::source::config_bool("bass_fg_fix", true);
+    FG_FIX_ON.store(fg_fix, Ordering::Relaxed);
     INSTALLED.store(true, Ordering::SeqCst);
-    crate::log(&format!("deform: container update hooks installed at 0x52A5E00 entry / +0x1B4 (upload every {up} ms), +0x140 guards: {guards_ok}/4"));
+    crate::log(&format!("deform: container update hooks installed at 0x52A5E00 entry / +0x1B4 (upload every {up} ms), +0x140 guards: {guards_ok}/4, FG profile: {}", if fg_fix { "auto (bass_fg_fix=true)" } else { "off (bass_fg_fix=false)" }));
     Ok(())
 }
 
@@ -3344,6 +3377,22 @@ mod tests {
         let (mut ph3, mut pu3) = (0.8f32, 0.0f32);
         let b3 = beat_step(&mut ph3, &mut pu3, 0.01, 120.0, 0.8, 1.0);
         assert!(b3 >= 0.85 && ph3 == 0.0, "b3 {b3} ph3 {ph3}");
+    }
+
+    #[test]
+    fn fg_modal_freqs_stay_slow_and_interpolatable() {
+        assert_eq!(modal_freqs(1.0 / 33.0, false), [2.0, 4.0, 6.0, 8.0]);
+        let fg = modal_freqs(1.0 / 33.0, true);
+        for g in 0..4 {
+            assert!(fg[g] < [2.0f32, 4.0, 6.0, 8.0][g], "fg freq {fg:?}");
+            let err = (2.0 * std::f32::consts::PI * fg[g] / 33.0).powi(2) / 8.0;
+            assert!(err < 0.06, "group {g} fg freq {} err {err}", fg[g]);
+        }
+        assert!(fg[0] < fg[1] && fg[1] < fg[2] && fg[2] < fg[3], "order {fg:?}");
+        let hi = modal_freqs(1.0 / 120.0, true);
+        assert!(hi[3] <= 4.3 + 1e-4 && hi[0] < hi[3], "cap {hi:?}");
+        let lo = modal_freqs(1.0 / 15.0, true);
+        assert!(lo[0] >= 0.8 && lo[0] < lo[3], "floor {lo:?}");
     }
 
     #[test]

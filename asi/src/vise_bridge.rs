@@ -326,16 +326,21 @@ pub fn has_host() -> bool { EMIT.load(Ordering::SeqCst) != 0 }
 
 /// True when a frame-generation library is loaded in the game process: NVIDIA DLSS Frame
 /// Generation (Streamline's nvngx_dlssg / sl.dlss_g), AMD FSR Frame Generation or Intel XeSS FG.
-/// The Lua side uses it to switch the bass shake to a low-frequency, FG-interpolatable profile.
-fn fg_loaded() -> bool {
+/// The Lua side and the deformation oscillators use it to switch to a low-frequency,
+/// FG-interpolatable profile. Once detected the module stays loaded, so cache the positive result.
+pub fn fg_loaded() -> bool {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    static FG_SEEN: AtomicBool = AtomicBool::new(false);
+    if FG_SEEN.load(Ordering::Relaxed) { return true; }
     fn loaded(name: &str) -> bool {
         let mut w: Vec<u16> = name.encode_utf16().collect();
         w.push(0);
         unsafe { !GetModuleHandleW(w.as_ptr()).is_null() }
     }
-    loaded("nvngx_dlssg.dll") || loaded("sl.dlss_g.dll")
-        || loaded("amd_fidelityfx_framegeneration_dx12.dll") || loaded("libxess_fg.dll")
+    let found = loaded("nvngx_dlssg.dll") || loaded("sl.dlss_g.dll")
+        || loaded("amd_fidelityfx_framegeneration_dx12.dll") || loaded("libxess_fg.dll");
+    if found { FG_SEEN.store(true, Ordering::Relaxed); }
+    found
 }
 
 /// JSON state for the Luau menu: current source, track, status, source list.
