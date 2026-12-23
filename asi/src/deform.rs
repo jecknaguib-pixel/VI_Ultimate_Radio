@@ -2389,7 +2389,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
                     let rec = st.mf_rec.get(pidx).copied().unwrap_or(0xffff);
                     let bas = st.mf_base.get(pidx).copied().unwrap_or(0xffff);
                     let why = if (stb & 7) == 5 { "state5" } else if mode == 2 { if disp > DETACH_DISP { "disp>150cm" } else { "part-moved" } } else if mode == 1 { "rigid" } else { "normal" };
-                    s.push_str(&format!(" p{pidx}:m{}->m{} {why} st={stb:#x} disp={:.1}cm med={:.1}cm rad={:.1}cm var={:.1}cm rot={:.0}deg fl={fl:#x} m20=0x{mf:#x}/rec{rec}/base{bas}", prev.0, mode, disp * 100.0, med * 100.0, rad * 100.0, var * 100.0, rot.to_degrees()));
+                    s.push_str(&format!(" p{pidx}:m{}->m{} {why} st={stb:#x} disp={:.1}cm med={:.1}cm rad={:.1}cm var={:.1}cm rot={:.0}deg fl={fl:#x} m20={mf:#x}/rec{rec}/base{bas}", prev.0, mode, disp * 100.0, med * 100.0, rad * 100.0, var * 100.0, rot.to_degrees()));
                 }
                 if !s.is_empty() {
                     crate::log(&format!("deform mode: cont {container:#x} nparts {} |{}", diag.len(), s));
@@ -2564,18 +2564,34 @@ unsafe fn inject_target(container: usize, t0: Instant) {
     } else {
         !clean && (changed || st.pub_off <= UPLOAD_DELTA_EPS)
     };
-    // The delta is injected AFTER 0x52A5E00 (at 0x48F230 entry), so the game's dirty-mask/copy
-    // step never sees it and the committed copy +0x150 stays pure game geometry. Never touch +0xF4.
-    let _ = (need_restore, interval_ok, want_pass, dirty_n, max_off, clean, quiet);
-    let _ = (max_a, moved, heal_n, cut_v, fade_v, mg, xg, blocked_g);
-    st.last_force = Some(now);
-    st.pub_off = max_off;
-    st.frame_wrote_f4 = false;
-    st.frame_pass = false;
+    // Publish at the configured rate: forcing +0xF4 makes 0x52A5E00 run the dirty mask,
+    // vtable+0x18 (render part update 0x491EC0) and the +0x150 copy while +0x140 holds our delta.
+    // This is what makes the deformation visible while stationary too; never clobber the game's
+    // own bit 0x4 (pass_decision only sets bit 0 when the field is 0).
+    let cur_f4 = f4_load(container);
+    let (write_f4, mut pass) = if need_restore {
+        pass_decision(cur_f4, true, interval_ok, true)
+    } else {
+        pass_decision(cur_f4, want_pass, interval_ok, false)
+    };
+    let mut wrote_f4 = false;
+    if write_f4.is_some() {
+        if f4_try_set_ours(container) {
+            wrote_f4 = true;
+            mark_our_f4(container);
+            st.forces = st.forces.wrapping_add(1);
+        } else {
+            // The game set a non-zero bit between our load and the CAS: its pass runs anyway.
+            pass = true;
+        }
+    }
+    let _ = (dirty_n, max_a, moved, heal_n, cut_v, fade_v, mg, xg, blocked_g);
+    if pass { st.last_force = Some(now); st.pub_off = max_off; }
+    st.frame_wrote_f4 = wrote_f4;
+    st.frame_pass = pass;
     st.frame_quiet = quiet && clean;
     st.prev_max = max_off;
-    st.committed_nonzero = false;
-    st.committed_touched = 0;
+    update_committed(&mut st.committed_nonzero, &mut st.committed_touched, pass, quiet && clean, max_off, dirty_n);
     st.calls = st.calls.wrapping_add(1);
     st.cut_v = st.cut_v.saturating_add(cut_v);
     st.fade_v = st.fade_v.saturating_add(fade_v);
@@ -3184,26 +3200,33 @@ pub unsafe fn install(image: usize) -> Result<(), String> {
     if INSTALLED.load(Ordering::SeqCst) { return Ok(()); }
     IMAGE_BASE.store(image, Ordering::Relaxed);
     let mut at = hook::near_page(image).ok_or("no free page near image")?;
+    let entry_site = image + FN_CONT_UPDATE;
+    let inject_site = image + FN_CONT_UPDATE + OFF_UPDATE_INJECT;
     // 1. Entry of 0x52A5E00: strip the previous frame's delta before the game's damage /
-    //    transform-record / solver / +0x150-copy pipeline, so all of it works on clean geometry.
-    hook::detour(&mut at, image + FN_CONT_UPDATE, &PRO_UPDATE_ENTRY,
+    //    transform-record / solver steps, so they always work on clean geometry.
+    hook::detour(&mut at, entry_site, &PRO_UPDATE_ENTRY,
         entry_hook as *const () as usize, false, &ORIG_ENTRY, &PATCHES)?;
-    // 2. Entry of the render-instance sync 0x48F230 (right after 0x52A5E00 returns): inject the
-    //    new delta into +0x140 before the renderer reads the vertices; it stays there through the
-    //    post-update calls and is stripped at the next 0x52A5E00 entry.
-    hook::detour(&mut at, image + FN_RENDER_SYNC, &PRO_RENDER_SYNC_ENTRY,
-        render_sync_hook as *const () as usize, false, &ORIG_RENDER_SYNC, &PATCHES)?;
-    // 3. Guards for game code that touches +0x140 while our delta is present between 0x48F230 and
-    //    the next 0x52A5E00 entry. They strip/re-apply around each call; the render node hook lets
-    //    the vertex-upload branch see the delta while pose-fit nodes get clean vertices.
-    let guards: [(&str, usize, &[u8], usize, &AtomicUsize); 7] = [
+    // 2. Mid-function +0x1B4 (right after 0x490AE0, before the +0xF4 check): add the new delta to
+    //    +0x140. With +0xF4 forced on upload frames, 0x52A5E00 then builds the dirty mask, calls
+    //    vtable+0x18 (0x491EC0 render part update) and copies to +0x150 WHILE +0x140 is deformed;
+    //    the delta stays through 0x48F230 (0x269987E render-instance vertex sync) and the post-
+    //    update calls until the next 0x52A5E00 entry strips it.
+    if let Err(e) = hook::detour(&mut at, inject_site, &PRO_UPDATE_INJECT,
+        inject_thunk as *const () as usize, false, &ORIG_INJECT, &PATCHES) {
+        let n = hook::undo_detours(&PATCHES);
+        crate::log(&format!("deform: inject hook failed ({e}); rolled back {n} hook(s)"));
+        return Err(e);
+    }
+    // 3. Guards for game code that touches +0x140 while our delta is present between updates.
+    //    NOTE: 0x48F230 itself is NOT guarded: the render-instance sync inside it must see the
+    //    deformed +0x140 (guarding all of it was why stationary deformation was invisible).
+    let guards: [(&str, usize, &[u8], usize, &AtomicUsize); 6] = [
         ("0x54F43F0", FN_SOLVE_PASS, &PRO_SOLVE_ENTRY, guard_solve as *const () as usize, &ORIG_SOLVE),
         ("0x238170", FN_COLLISION_HANDLER, &PRO_COLLISION_ENTRY, guard_collision as *const () as usize, &ORIG_COLL),
         ("0x1C84EA0", FN_DAMAGE_SYNC, &PRO_DAMAGE_SYNC_ENTRY, guard_damage_sync as *const () as usize, &ORIG_SYNC),
         ("0x5239BD0", FN_TRANSFORM_PASS, &PRO_TRANSFORM_ENTRY, guard_transform as *const () as usize, &ORIG_XFORM),
         ("0x2699360", FN_RENDER_NODE, &PRO_RENDER_NODE_ENTRY, render_node_hook as *const () as usize, &ORIG_RENDER_NODE),
         ("0x48EC60", FN_SOFT_COMMIT, &PRO_SOFT_COMMIT_ENTRY, guard_soft_commit as *const () as usize, &ORIG_SOFT_COMMIT),
-        ("0x2EB40", FN_OWNER_UPDATE, &PRO_OWNER_UPDATE_ENTRY, guard_owner_update as *const () as usize, &ORIG_OWNER_UPDATE),
     ];
     let mut guards_ok = 0u32;
     for (name, rva, pro, f, orig) in guards {
@@ -3217,7 +3240,7 @@ pub unsafe fn install(image: usize) -> Result<(), String> {
     let fg_fix = crate::source::config_bool("bass_fg_fix", true);
     FG_FIX_ON.store(fg_fix, Ordering::Relaxed);
     INSTALLED.store(true, Ordering::SeqCst);
-    crate::log(&format!("deform: hooks installed at 0x52A5E00 entry (strip) and 0x48F230 entry (inject after 0x52A5E00, +0x150 stays clean), +0x140 guards: {guards_ok}/7, FG profile: {}", if fg_fix { "auto (bass_fg_fix=true)" } else { "off (bass_fg_fix=false)" }));
+    crate::log(&format!("deform: hooks installed at 0x52A5E00 entry (strip) / +0x1B4 (inject before dirty-mask + vtable+0x18 + copy; +0xF4 forced on upload frames), guards: {guards_ok}/6 (0x48F230 NOT guarded so 0x269987E sees delta), FG profile: {}", if fg_fix { "auto (bass_fg_fix=true)" } else { "off (bass_fg_fix=false)" }));
     Ok(())
 }
 
