@@ -23,12 +23,17 @@
 //!
 //! Our hooks live around 0x52A5E00:
 //!   - entry of 0x52A5E00 (before 0x52A6380 applies damage and 0x52A68F0 updates transforms): remove
-//!     the previous frame's delta from +0x140, so the whole damage / transform-record / solver
-//!     pipeline always works on the clean base.
+//!     any leftover delta from +0x140 (safety net; normally the delta was already removed when the
+//!     previous pass returned), so the whole damage / transform-record / solver pipeline always
+//!     works on the clean base.
 //!   - 0x52A5E00+0x1B4 (right after 0x490AE0 returns, before the +0xF4 check): add the new bass
 //!     delta to +0x140, ask for an upload pass if needed and let the game's own mask/vtable/copy
-//!     commit base + delta into +0x150. The delta stays in +0x140 until the next frame's entry hook,
-//!     so the render commit that runs after 0x52A5E00 returns sees the deformed vertices as well.
+//!     commit base + delta into +0x150.
+//!   - after 0x52A5E00 returns (finish_frame): take the delta out of +0x140 again, so no other game
+//!     system running between frames (collision damage handler 0x238170, damage sync 0x1C84EA0 with
+//!     0x52A6380 + 0x554AA30, transform pass 0x5239BD0 with 0x490AE0, solver pass 0x54F43F0) ever
+//!     reads the bass offset as real deformation. Only +0x150 (the published copy the render side
+//!     keeps) carries the deformed shape between frames.
 //! A per-vertex damage mask fades the bass weight out where collision damage moved a vertex away
 //! from its bind-pose position, so crumpled panels keep their real shape while intact panels of a
 //! damaged car still flex. No gate bytes, m18/m28 or component objects are involved.
@@ -2112,6 +2117,30 @@ unsafe fn finish_frame(container: usize) {
         if !any_envelope() && !st.repair_any {
             let _ = TARGET_CONT.compare_exchange(container, 0, Ordering::AcqRel, Ordering::Relaxed);
         }
+    }
+    // Take our bass offset out of +0x140 as soon as the game's pass is done. The dirty mask,
+    // vtable+0x18 and the +0x140 -> +0x150 copy already ran inside 0x52A5E00, so +0x150 keeps the
+    // published deformed copy for the renderer; but every other game system that runs between
+    // frames must only ever see the clean body in +0x140. Leaving the offset there (until the next
+    // frame's entry hook, or relying on a solver hook alone) leaks bass into the collision handler
+    // (0x238170 applies damage straight into +0x140), the damage sync (0x1C84EA0: 0x52A6380 +
+    // 0x554AA30 recompute the per-part transform records from +0x140) and the transform pass
+    // (0x5239BD0: 0x490AE0). The game then takes the bass for real deformation: after a hit the
+    // bonnet drifts off and the rear side panels deform until the rear quarter windows break.
+    {
+        let touched = std::mem::take(&mut st.touched);
+        let p140 = rq(container + OFF_CONT_VERT_WORK);
+        let (max_err, bad) = if p140 != 0 && p140 == st.p140 && !touched.is_empty() {
+            strip_vertices_at(p140, &touched, &mut st.frame_delta, &st.last_written)
+        } else {
+            for &v in &touched { if v < st.frame_delta.len() { st.frame_delta[v] = [0.0; 3]; } }
+            (0.0, 0)
+        };
+        st.touched = touched;
+        st.touched.clear();
+        st.pending = false;
+        st.strip_mismatch = st.strip_mismatch.saturating_add(bad);
+        if max_err * 1000.0 > st.strip_err_mm { st.strip_err_mm = max_err * 1000.0; }
     }
 }
 
