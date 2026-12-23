@@ -408,6 +408,9 @@ static FRAG_CONT: AtomicUsize = AtomicUsize::new(0);
 static LAST_FRAG_BITS: AtomicU64 = AtomicU64::new(0);
 /// Fragment update calls this second (diagnostic).
 static FRAG_N: AtomicU32 = AtomicU32::new(0);
+/// Render node calls this second: [pose-fit, vertex-upload] (diagnostic).
+static RN_POSE: AtomicU32 = AtomicU32::new(0);
+static RN_UPLOAD: AtomicU32 = AtomicU32::new(0);
 static IMAGE_BASE: AtomicUsize = AtomicUsize::new(0);
 static ENV_BITS: AtomicU32 = AtomicU32::new(0);
 static TARGET_CONT: AtomicUsize = AtomicUsize::new(0);
@@ -2531,13 +2534,14 @@ unsafe fn inject_target(container: usize, t0: Instant) {
             GSTRIP_N[6].swap(0, Ordering::Relaxed)];
         let mut pm = [0u32; 3];
         for &m in &st.part_mode { pm[(m as usize).min(2)] += 1; }
-        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} g_moved [{},{},{},{}] g_cm [{:.2},{:.2},{:.2},{:.2}] dirty {dirty_n} heal {} off_cm {:.2} dmg_cut {} dmg_fade {} groups {} static {} f4 {f4:#x} f8 {f8} calls {} forces {} p150 {p150:#x} inj_us {inj_us} str_us {str_us} strip_mis {} strip_mm {:.2} vq_ms {vq_ms} vq_n {vq_n} sstrip {} gs [{},{},{},{},{},{},{}] pm [{},{},{}] fgm {} fr {} p150mm {:.1}",
+        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} g_moved [{},{},{},{}] g_cm [{:.2},{:.2},{:.2},{:.2}] dirty {dirty_n} heal {} off_cm {:.2} dmg_cut {} dmg_fade {} groups {} static {} f4 {f4:#x} f8 {f8} calls {} forces {} p150 {p150:#x} inj_us {inj_us} str_us {str_us} strip_mis {} strip_mm {:.2} vq_ms {vq_ms} vq_n {vq_n} sstrip {} gs [{},{},{},{},{},{},{}] pm [{},{},{}] fgm {} fr {} rn [{},{}] p150mm {:.1}",
             st.ox[0], st.ox[1], st.ox[2], st.ox[3], sat[0], sat[1], sat[2], sat[3], max_a * 100.0,
             st.moved_g[0], st.moved_g[1], st.moved_g[2], st.moved_g[3],
             st.max_g[0] * 100.0, st.max_g[1] * 100.0, st.max_g[2] * 100.0, st.max_g[3] * 100.0,
             heal_n, max_off * 100.0, st.cut_v, st.fade_v, st.groups, st.static_parts, st.calls, st.forces,
             st.strip_mismatch, st.strip_err_mm, st.sstrip_n, gs[0], gs[1], gs[2], gs[3], gs[4], gs[5], gs[6],
-            pm[0], pm[1], pm[2], if fg_on { 1 } else { 0 }, FRAG_N.swap(0, Ordering::Relaxed), st.p150_err * 1000.0);
+            pm[0], pm[1], pm[2], if fg_on { 1 } else { 0 }, FRAG_N.swap(0, Ordering::Relaxed),
+            RN_POSE.swap(0, Ordering::Relaxed), RN_UPLOAD.swap(0, Ordering::Relaxed), st.p150_err * 1000.0);
         if st.last_msg != msg {
             st.last_log = Instant::now();
             st.last_msg = msg.clone();
@@ -2867,6 +2871,9 @@ extern "system" fn render_node_hook(a: usize, b: usize, c: usize, d: usize) {
         let md = unsafe { rq(a + 0x78) };
         md != 0 && unsafe { rd(md + 0xc) } == 1
     };
+    if a != 0 {
+        if is_pose { RN_POSE.fetch_add(1, Ordering::Relaxed); } else { RN_UPLOAD.fetch_add(1, Ordering::Relaxed); }
+    }
     if is_pose {
         unsafe { guard_call(&ORIG_RENDER_NODE, a, b, c, d, 4) };
     } else {
