@@ -494,8 +494,8 @@ local function now_line(): string
     return cut_utf8(state.title .. artist, 36)
 end
 
-local function help_topic(label: string, body: string): any
-    return UI.action(label, nil, { desc = body })
+local function help_topic(label: string, body: string, id: string?): any
+    return UI.action(label, nil, { desc = body, id = id })
 end
 
 local sources_page_list: any = nil
@@ -962,28 +962,28 @@ local function build_menu_rows(): { any }
     local rows: { any } = {}
     table.insert(rows, UI.info(state.station or "VI Ultimate Radio", state.status or T("idle")))
     table.insert(rows, UI.info(T("menu_source"), (state.label or T("not_selected")) .. (state.mode == "auto" and ("  " .. T("auto_tag")) or "")))
-    table.insert(rows, UI.action(T("menu_now"), nil, { desc = now_line() }))
-    table.insert(rows, UI.action(T("menu_play"), function() send({ cmd = "play" }) end, { desc = T("menu_play_d") }))
-    table.insert(rows, UI.action(T("menu_pause"), function() send({ cmd = "pause" }) end, { desc = T("menu_pause_d") }))
-    table.insert(rows, UI.action(T("menu_next"), function() send({ cmd = "next" }) end, { desc = T("menu_next_d") }))
-    table.insert(rows, UI.action(T("menu_prev"), function() send({ cmd = "prev" }) end, { desc = T("menu_prev_d") }))
+    table.insert(rows, UI.action(T("menu_now"), nil, { desc = now_line(), id = "menu_now" }))
+    table.insert(rows, UI.action(T("menu_play"), function() send({ cmd = "play" }) end, { desc = T("menu_play_d"), id = "menu_play" }))
+    table.insert(rows, UI.action(T("menu_pause"), function() send({ cmd = "pause" }) end, { desc = T("menu_pause_d"), id = "menu_pause" }))
+    table.insert(rows, UI.action(T("menu_next"), function() send({ cmd = "next" }) end, { desc = T("menu_next_d"), id = "menu_next" }))
+    table.insert(rows, UI.action(T("menu_prev"), function() send({ cmd = "prev" }) end, { desc = T("menu_prev_d"), id = "menu_prev" }))
     table.insert(rows, UI.action(T("menu_choose_source"), function()
         if page ~= nil then page:set_tab(SOURCES_TAB) end
-    end, { desc = T("menu_choose_source_d") }))
-    table.insert(rows, UI.action(T("menu_launch"), function() send({ cmd = "launch", source = state.source }) end, { desc = T("menu_launch_d") }))
+    end, { desc = T("menu_choose_source_d"), id = "menu_choose_source" }))
+    table.insert(rows, UI.action(T("menu_launch"), function() send({ cmd = "launch", source = state.source }) end, { desc = T("menu_launch_d"), id = "menu_launch" }))
     table.insert(rows, UI.action(T("menu_bass"), function()
         if page ~= nil then page:set_tab(BASS_TAB) end
-    end, { desc = T("menu_bass_d") }))
+    end, { desc = T("menu_bass_d"), id = "menu_bass" }))
     table.insert(rows, UI.action(T("menu_controls"), function()
         if page ~= nil then page:set_tab(CONTROLS_TAB) end
-    end, { desc = T("menu_controls_d") }))
+    end, { desc = T("menu_controls_d"), id = "menu_controls" }))
     table.insert(rows, UI.action(T("menu_all"), function()
         if page ~= nil then page:set_tab(SETTINGS_TAB) end
-    end, { desc = T("menu_all_d") }))
+    end, { desc = T("menu_all_d"), id = "menu_all" }))
     local cur_lang = state.lang or "en"
     table.insert(rows, UI.action(T("menu_language", LANG_LABELS[cur_lang] or cur_lang), on_row(function()
         set_language(if cur_lang == "ru" then "en" else "ru")
-    end), { desc = T("menu_language_d") }))
+    end), { desc = T("menu_language_d"), id = "menu_language" }))
     return rows
 end
 
@@ -993,10 +993,10 @@ local function build_sources_rows(): { any }
         table.insert(rows, UI.action(T("procs_back"), function()
             state.procs_open = false
             rebuild()
-        end, { desc = T("procs_back_d") }))
+        end, { desc = T("procs_back_d"), id = "procs_back" }))
         table.insert(rows, UI.action(T("procs_refresh"), function()
             send({ cmd = "procs" })
-        end, { desc = T("procs_refresh_d") }))
+        end, { desc = T("procs_refresh_d"), id = "procs_refresh" }))
         local procs = state.procs or {}
         if #procs == 0 then
             table.insert(rows, UI.info(T("procs_hdr"), T("procs_empty")))
@@ -1008,24 +1008,24 @@ local function build_sources_rows(): { any }
                 state.procs_open = false
                 rebuild_pending = true
                 rebuild_next = 0
-            end))
+            end, { id = "proc_" .. tostring(p.pid) }))
         end
         return rows
     end
     table.insert(rows, UI.action(T("src_auto"), function()
         send({ cmd = "select", source = "auto" })
-    end, { desc = T("src_auto_d") }))
+    end, { desc = T("src_auto_d"), id = "src_auto" }))
     table.insert(rows, UI.action(T("src_any"), function()
         state.procs_open = true
         send({ cmd = "procs" })
         rebuild()
-    end, { desc = T("src_any_d") }))
+    end, { desc = T("src_any_d"), id = "src_any" }))
     for _, s in ipairs(state.sources or {}) do
         local mark = if s.current then "  *" else ""
         local status = if s.running then "" else ("  (" .. T("not_running") .. ")")
         table.insert(rows, UI.action(s.label .. mark .. status, function()
             send({ cmd = "select", source = s.id })
-        end, { desc = T("src_use", s.label) }))
+        end, { desc = T("src_use", s.label), id = "src_" .. tostring(s.id) }))
     end
     return rows
 end
@@ -1034,39 +1034,39 @@ local function build_settings_rows(): { any }
     local rows: { any } = {}
     table.insert(rows, UI.choice(T("set_lang"), { "English", "Русский" }, if (state.lang or "en") == "ru" then 2 else 1, on_row(function(_, idx)
         set_language(if idx == 2 then "ru" else "en")
-    end), { desc = T("set_lang_d") }))
+    end), { desc = T("set_lang_d"), id = "set_lang" }))
     table.insert(rows, UI.toggle(T("set_autostart"), state.autostart, on_row(function(v)
         send({ cmd = "set", key = "autostart", value = if v then "true" else "false" })
-    end), { desc = tip_toggle(T("set_autostart_d"), true, T("set_autostart_on"), T("set_autostart_off")) }))
+    end), { desc = tip_toggle(T("set_autostart_d"), true, T("set_autostart_on"), T("set_autostart_off")), id = "set_autostart" }))
     table.insert(rows, UI.toggle(T("set_pause"), state.pause_on_start, on_row(function(v)
         send({ cmd = "set", key = "pause_on_start", value = if v then "true" else "false" })
-    end), { desc = tip_toggle(T("set_pause_d"), true, T("set_pause_on"), T("set_pause_off")) }))
+    end), { desc = tip_toggle(T("set_pause_d"), true, T("set_pause_on"), T("set_pause_off")), id = "set_pause" }))
     table.insert(rows, UI.choice(T("set_key"), KEY_OPTIONS, find_option(KEY_OPTIONS, state.hotkey), on_row(function(text)
         send({ cmd = "set", key = "gui_hotkey", value = text })
-    end), { desc = T("set_key_d") }))
+    end), { desc = T("set_key_d"), id = "set_key" }))
     table.insert(rows, UI.choice(T("set_pad"), PAD_OPTIONS, find_option(PAD_OPTIONS, state.pad), on_row(function(text)
         send({ cmd = "set", key = "gui_pad", value = text })
-    end), { desc = T("set_pad_d") }))
+    end), { desc = T("set_pad_d"), id = "set_pad" }))
     table.insert(rows, UI.slider(T("set_vol_car"), { min = 0, max = 100, step = 5, value = state.vol_car or 100, format = "%d",
-        desc = tip_slider(T("set_vol_car_d"), "100%", T("set_vol_car_up"), T("set_vol_car_down")) }, on_row(function(v)
+        desc = tip_slider(T("set_vol_car_d"), "100%", T("set_vol_car_up"), T("set_vol_car_down")), id = "set_vol_car" }, on_row(function(v)
         send({ cmd = "volume", car = true, value = tostring(math.floor(v)) })
     end)))
     table.insert(rows, UI.slider(T("set_vol_foot"), { min = 0, max = 100, step = 5, value = state.vol_portable or 100, format = "%d",
-        desc = tip_slider(T("set_vol_foot_d"), "100%", T("set_vol_foot_up"), T("set_vol_foot_down")) }, on_row(function(v)
+        desc = tip_slider(T("set_vol_foot_d"), "100%", T("set_vol_foot_up"), T("set_vol_foot_down")), id = "set_vol_foot" }, on_row(function(v)
         send({ cmd = "volume", car = false, value = tostring(math.floor(v)) })
     end)))
     table.insert(rows, UI.header(T("set_hud_hdr")))
     table.insert(rows, UI.toggle(T("set_volbar"), state.volume_bar ~= false, on_row(function(v)
         state.volume_bar = v
         send({ cmd = "set", key = "volume_bar", value = if v then "true" else "false" })
-    end), { desc = tip_toggle(T("set_volbar_d"), true, T("set_volbar_on"), T("set_volbar_off")) }))
+    end), { desc = tip_toggle(T("set_volbar_d"), true, T("set_volbar_on"), T("set_volbar_off")), id = "set_volbar" }))
     table.insert(rows, UI.toggle(T("set_wheel_help"), state.wheel_help ~= false, on_row(function(v)
         state.wheel_help = v
         send({ cmd = "set", key = "wheel_help", value = if v then "true" else "false" })
-    end), { desc = tip_toggle(T("set_wheel_help_d"), true, T("set_wheel_help_on"), T("set_wheel_help_off")) }))
+    end), { desc = tip_toggle(T("set_wheel_help_d"), true, T("set_wheel_help_on"), T("set_wheel_help_off")), id = "set_wheel_help" }))
     table.insert(rows, UI.toggle(T("set_log"), state.debug_log, on_row(function(v)
         state.debug_log = v
-    end), { desc = tip_toggle(T("set_log_d"), false, T("set_log_on"), T("set_log_off")) }))
+    end), { desc = tip_toggle(T("set_log_d"), false, T("set_log_on"), T("set_log_off")), id = "set_log" }))
     return rows
 end
 
@@ -1074,32 +1074,32 @@ local function build_bass_rows(): { any }
     local rows: { any } = {}
     table.insert(rows, UI.toggle(T("bass_shake"), state.bass_shake, on_row(function(v)
         send({ cmd = "set", key = "bass_shake", value = if v then "true" else "false" })
-    end), { desc = tip_toggle(T("bass_shake_d"), true, T("bass_shake_on"), T("bass_shake_off")) }))
+    end), { desc = tip_toggle(T("bass_shake_d"), true, T("bass_shake_on"), T("bass_shake_off")), id = "bass_shake" }))
     table.insert(rows, UI.slider(T("bass_thr"), { min = 0, max = 100, step = 5, value = state.bass_shake_threshold or 20, format = "%d",
-        desc = tip_slider(T("bass_thr_d"), "20%", T("bass_thr_up"), T("bass_thr_down")) }, on_row(function(v)
+        desc = tip_slider(T("bass_thr_d"), "20%", T("bass_thr_up"), T("bass_thr_down")), id = "bass_thr" }, on_row(function(v)
         send({ cmd = "set", key = "bass_shake_threshold", value = tostring(math.floor(v)) })
     end)))
     table.insert(rows, UI.slider(T("bass_str"), { min = 0, max = 100, step = 5, value = state.bass_shake_strength or 85, format = "%d",
-        desc = tip_slider(T("bass_str_d"), "85%", T("bass_str_up"), T("bass_str_down")) }, on_row(function(v)
+        desc = tip_slider(T("bass_str_d"), "85%", T("bass_str_up"), T("bass_str_down")), id = "bass_str" }, on_row(function(v)
         send({ cmd = "set", key = "bass_shake_strength", value = tostring(math.floor(v)) })
     end)))
     table.insert(rows, UI.slider(T("bass_buzz"), { min = 0, max = 100, step = 5, value = state.bass_shake_buzz or 60, format = "%d",
-        desc = tip_slider(T("bass_buzz_d"), "60%", T("bass_buzz_up"), T("bass_buzz_down")) }, on_row(function(v)
+        desc = tip_slider(T("bass_buzz_d"), "60%", T("bass_buzz_up"), T("bass_buzz_down")), id = "bass_buzz" }, on_row(function(v)
         send({ cmd = "set", key = "bass_shake_buzz", value = tostring(math.floor(v)) })
     end)))
     table.insert(rows, UI.toggle(T("bass_blur"), state.bass_motion_blur, on_row(function(v)
         send({ cmd = "set", key = "bass_motion_blur", value = if v then "true" else "false" })
-    end), { desc = tip_toggle(T("bass_blur_d"), true, T("bass_blur_on"), T("bass_blur_off")) }))
+    end), { desc = tip_toggle(T("bass_blur_d"), true, T("bass_blur_on"), T("bass_blur_off")), id = "bass_blur" }))
     table.insert(rows, UI.slider(T("bass_boost"), { min = 0, max = 12, step = 1, value = state.bass_boost_db or 0, format = "+%d",
-        desc = tip_slider(T("bass_boost_d"), "0 dB", T("bass_boost_up"), T("bass_boost_down")) }, on_row(function(v)
+        desc = tip_slider(T("bass_boost_d"), "0 dB", T("bass_boost_up"), T("bass_boost_down")), id = "bass_boost" }, on_row(function(v)
         send({ cmd = "set", key = "bass_boost_db", value = string.format("%.1f", v) })
     end)))
     table.insert(rows, UI.toggle(T("bass_deform"), state.bass_deform, on_row(function(v)
         state.bass_deform = v
         if not v and deform_reset ~= nil then deform_reset() end
-    end), { desc = tip_toggle(T("bass_deform_d"), true, T("bass_deform_on"), T("bass_deform_off")) }))
+    end), { desc = tip_toggle(T("bass_deform_d"), true, T("bass_deform_on"), T("bass_deform_off")), id = "bass_deform" }))
     table.insert(rows, UI.slider(T("bass_deform_str"), { min = 0, max = 100, step = 5, value = state.bass_deform_strength or 75, format = "%d",
-        desc = tip_slider(T("bass_deform_str_d"), "75%", T("bass_deform_str_up"), T("bass_deform_str_down")) }, on_row(function(v)
+        desc = tip_slider(T("bass_deform_str_d"), "75%", T("bass_deform_str_up"), T("bass_deform_str_down")), id = "bass_deform_str" }, on_row(function(v)
         state.bass_deform_strength = math.floor(v)
     end)))
     return rows
@@ -1110,34 +1110,34 @@ local function build_controls_rows(): { any }
     local hotkey = state.hotkey or "F8"
     local pad = state.pad or "LB+DPAD_UP"
     table.insert(rows, UI.header(T("controls_hdr_keys")))
-    table.insert(rows, UI.action(T("ctl_menu"), nil, { badge = hotkey, desc = T("ctl_menu_d") }))
-    table.insert(rows, UI.action(T("ctl_vol"), nil, { badge = "Ctrl+Up/Down", desc = T("ctl_vol_d") }))
-    table.insert(rows, UI.action(T("ctl_tracks"), nil, { badge = "Ctrl+Right/Left", desc = T("ctl_tracks_d") }))
-    table.insert(rows, UI.action(T("ctl_boost"), nil, { badge = "Ctrl+Shift+Up/Down", desc = T("ctl_boost_d") }))
-    table.insert(rows, UI.action(T("ctl_wheel_kb"), nil, { badge = "Left arrow", desc = T("ctl_wheel_kb_d") }))
+    table.insert(rows, UI.action(T("ctl_menu"), nil, { badge = hotkey, desc = T("ctl_menu_d"), id = "ctl_menu" }))
+    table.insert(rows, UI.action(T("ctl_vol"), nil, { badge = "Ctrl+Up/Down", desc = T("ctl_vol_d"), id = "ctl_vol" }))
+    table.insert(rows, UI.action(T("ctl_tracks"), nil, { badge = "Ctrl+Right/Left", desc = T("ctl_tracks_d"), id = "ctl_tracks" }))
+    table.insert(rows, UI.action(T("ctl_boost"), nil, { badge = "Ctrl+Shift+Up/Down", desc = T("ctl_boost_d"), id = "ctl_boost" }))
+    table.insert(rows, UI.action(T("ctl_wheel_kb"), nil, { badge = "Left arrow", desc = T("ctl_wheel_kb_d"), id = "ctl_wheel_kb" }))
     table.insert(rows, UI.header(T("controls_hdr_pad")))
-    table.insert(rows, UI.action(T("ctl_pad_menu"), nil, { badge = pad, desc = T("ctl_pad_menu_d") }))
-    table.insert(rows, UI.action(T("ctl_wheel"), nil, { badge = "D-pad Left", desc = T("ctl_wheel_d") }))
-    table.insert(rows, UI.action(T("ctl_pad_vol"), nil, { badge = "LT / RT", desc = T("ctl_pad_vol_d") }))
-    table.insert(rows, UI.action(T("ctl_pad_tracks"), nil, { badge = "B / X", desc = T("ctl_pad_tracks_d") }))
+    table.insert(rows, UI.action(T("ctl_pad_menu"), nil, { badge = pad, desc = T("ctl_pad_menu_d"), id = "ctl_pad_menu" }))
+    table.insert(rows, UI.action(T("ctl_wheel"), nil, { badge = "D-pad Left", desc = T("ctl_wheel_d"), id = "ctl_wheel" }))
+    table.insert(rows, UI.action(T("ctl_pad_vol"), nil, { badge = "LT / RT", desc = T("ctl_pad_vol_d"), id = "ctl_pad_vol" }))
+    table.insert(rows, UI.action(T("ctl_pad_tracks"), nil, { badge = "B / X", desc = T("ctl_pad_tracks_d"), id = "ctl_pad_tracks" }))
     return rows
 end
 
 local function build_help_rows(): { any }
     local rows: { any } = {}
-    table.insert(rows, help_topic(T("help_about"), T("help_about_b")))
-    table.insert(rows, help_topic(T("help_browsers"), T("help_browsers_b")))
-    table.insert(rows, help_topic(T("help_local"), T("help_local_b")))
-    table.insert(rows, help_topic(T("help_auto"), T("help_auto_b")))
-    table.insert(rows, help_topic(T("help_custom"), T("help_custom_b")))
-    table.insert(rows, help_topic(T("help_anyproc"), T("help_anyproc_b")))
-    table.insert(rows, help_topic(T("help_menu"), T("help_menu_b", state.hotkey, state.pad)))
-    table.insert(rows, help_topic(T("help_skip"), T("help_skip_b")))
-    table.insert(rows, help_topic(T("help_vol"), T("help_vol_b")))
-    table.insert(rows, help_topic(T("help_bass"), T("help_bass_b")))
-    table.insert(rows, help_topic(T("help_boost"), T("help_boost_b")))
-    table.insert(rows, help_topic(T("help_deform"), T("help_deform_b")))
-    table.insert(rows, help_topic(T("help_defaults"), T("help_defaults_b")))
+    table.insert(rows, help_topic(T("help_about"), T("help_about_b"), "help_about"))
+    table.insert(rows, help_topic(T("help_browsers"), T("help_browsers_b"), "help_browsers"))
+    table.insert(rows, help_topic(T("help_local"), T("help_local_b"), "help_local"))
+    table.insert(rows, help_topic(T("help_auto"), T("help_auto_b"), "help_auto"))
+    table.insert(rows, help_topic(T("help_custom"), T("help_custom_b"), "help_custom"))
+    table.insert(rows, help_topic(T("help_anyproc"), T("help_anyproc_b"), "help_anyproc"))
+    table.insert(rows, help_topic(T("help_menu"), T("help_menu_b", state.hotkey, state.pad), "help_menu"))
+    table.insert(rows, help_topic(T("help_skip"), T("help_skip_b"), "help_skip"))
+    table.insert(rows, help_topic(T("help_vol"), T("help_vol_b"), "help_vol"))
+    table.insert(rows, help_topic(T("help_bass"), T("help_bass_b"), "help_bass"))
+    table.insert(rows, help_topic(T("help_boost"), T("help_boost_b"), "help_boost"))
+    table.insert(rows, help_topic(T("help_deform"), T("help_deform_b"), "help_deform"))
+    table.insert(rows, help_topic(T("help_defaults"), T("help_defaults_b"), "help_defaults"))
     return rows
 end
 
