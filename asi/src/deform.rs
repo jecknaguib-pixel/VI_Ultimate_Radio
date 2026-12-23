@@ -2086,12 +2086,14 @@ unsafe fn inject_target(container: usize, t0: Instant) {
         let str_us = st.strip_ns / n / 1000;
         let vq_n = crate::probe::VQ_N.swap(0, Ordering::Relaxed);
         let vq_ms = crate::probe::VQ_NS.swap(0, Ordering::Relaxed) / 1_000_000;
-        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} g_moved [{},{},{},{}] g_cm [{:.2},{:.2},{:.2},{:.2}] dirty {dirty_n} heal {} off_cm {:.2} dmg_cut {} dmg_fade {} groups {} static {} f4 {f4:#x} f8 {f8} calls {} forces {} p150 {p150:#x} inj_us {inj_us} str_us {str_us} strip_mis {} strip_mm {:.2} vq_ms {vq_ms} vq_n {vq_n} sstrip {} fgm {}",
+        let gs = [GSTRIP_N[0].swap(0, Ordering::Relaxed), GSTRIP_N[1].swap(0, Ordering::Relaxed),
+            GSTRIP_N[2].swap(0, Ordering::Relaxed), GSTRIP_N[3].swap(0, Ordering::Relaxed)];
+        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} g_moved [{},{},{},{}] g_cm [{:.2},{:.2},{:.2},{:.2}] dirty {dirty_n} heal {} off_cm {:.2} dmg_cut {} dmg_fade {} groups {} static {} f4 {f4:#x} f8 {f8} calls {} forces {} p150 {p150:#x} inj_us {inj_us} str_us {str_us} strip_mis {} strip_mm {:.2} vq_ms {vq_ms} vq_n {vq_n} sstrip {} gs [{},{},{},{}] fgm {}",
             st.ox[0], st.ox[1], st.ox[2], st.ox[3], sat[0], sat[1], sat[2], sat[3], max_a * 100.0,
             st.moved_g[0], st.moved_g[1], st.moved_g[2], st.moved_g[3],
             st.max_g[0] * 100.0, st.max_g[1] * 100.0, st.max_g[2] * 100.0, st.max_g[3] * 100.0,
             heal_n, max_off * 100.0, st.cut_v, st.fade_v, st.groups, st.static_parts, st.calls, st.forces,
-            st.strip_mismatch, st.strip_err_mm, st.sstrip_n, if fg_on { 1 } else { 0 });
+            st.strip_mismatch, st.strip_err_mm, st.sstrip_n, gs[0], gs[1], gs[2], gs[3], if fg_on { 1 } else { 0 });
         if st.last_msg != msg {
             st.last_log = Instant::now();
             st.last_msg = msg.clone();
@@ -2219,16 +2221,21 @@ unsafe fn strip_previous(container: usize, t0: Instant) {
     st.strip_mismatch = st.strip_mismatch.saturating_add(bad);
     if max_err * 1000.0 > st.strip_err_mm { st.strip_err_mm = max_err * 1000.0; }
     st.strip_ns += t0.elapsed().as_nanos() as u64;
+    // The delta is out of +0x140 again: between this strip and the next inject there is nothing
+    // pending, so the guard hooks must not try to strip (PENDING_CONT stays set between frames
+    // after inject, which is what makes the guard hooks active for game code running outside 0x52A5E00).
+    let _ = PENDING_CONT.compare_exchange(container, 0, Ordering::AcqRel, Ordering::Relaxed);
 }
 
 /// After 0x52A5E00 returned for the target container: take our +0xF4 bit back (only bit 0; the
 /// game's bits stay), log a committed restore and release the target when no fresh events arrive.
 /// The delta stays in +0x140 until the next frame's entry hook, so the render commit right after
-/// 0x52A5E00 sees the deformed vertices.
+/// 0x52A5E00 sees the deformed vertices. PENDING_CONT intentionally stays set until the next
+/// entry strip: the +0x140 guard hooks check it to strip/re-apply the offset around other game
+/// functions that run between container updates (damage sync, transform pass, collision, solver).
 unsafe fn finish_frame(container: usize) {
     let mut guard = match DENT.lock() { Ok(g) => g, Err(p) => p.into_inner() };
     let st: &mut DentState = &mut guard;
-    if PENDING_CONT.load(Ordering::Relaxed) == container { PENDING_CONT.store(0, Ordering::Relaxed); }
     if st.glass_set {
         if st.parts_ptr != 0 {
             for &(idx, _b, _n) in &st.extra {
@@ -2261,6 +2268,9 @@ unsafe fn finish_frame(container: usize) {
     // after 0x52A5E00 returns reads the deformed working vertices (stripping them here made the
     // deformation invisible). To keep the game's damage/transform systems off the offset, every
     // other entry point that reads +0x140 is wrapped with a strip/re-apply guard (see pending_strip).
+    if st.touched.is_empty() {
+        let _ = PENDING_CONT.compare_exchange(container, 0, Ordering::AcqRel, Ordering::Relaxed);
+    }
 }
 
 /// One vertex of `solver_strip`: returns (clean base to write or None, whether the delta is kept for
@@ -2336,10 +2346,11 @@ unsafe fn pending_reapply() {
 /// Calls a guarded game function: when our bass delta is pending in +0x140 it is stripped before
 /// the call and re-applied after it, so the game always works on the clean body shape.
 #[inline]
-unsafe fn guard_call(orig_atomic: &AtomicUsize, a: usize, b: usize, c: usize, d: usize) {
+unsafe fn guard_call(orig_atomic: &AtomicUsize, a: usize, b: usize, c: usize, d: usize, idx: usize) {
     let mut stripped = false;
     if PENDING_CONT.load(Ordering::Relaxed) != 0 {
         stripped = std::panic::catch_unwind(|| unsafe { pending_strip() }).unwrap_or(false);
+        if stripped { GSTRIP_N[idx].fetch_add(1, Ordering::Relaxed); }
     }
     let orig = orig_atomic.load(Ordering::SeqCst);
     if orig != 0 {
@@ -2351,14 +2362,16 @@ unsafe fn guard_call(orig_atomic: &AtomicUsize, a: usize, b: usize, c: usize, d:
     }
 }
 
+/// Per-guard strip counters for the log: [0x54F43F0 solver, 0x238170 collision, 0x1C84EA0 sync, 0x5239BD0 transform].
+static GSTRIP_N: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 /// Secondary solver pass 0x54F43F0: 0x52A6380 (damage) + 0x52A68F0 (records) + 0x490AE0.
-extern "system" fn guard_solve(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_SOLVE, a, b, c, d) } }
+extern "system" fn guard_solve(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_SOLVE, a, b, c, d, 0) } }
 /// Collision damage handler 0x238170: applies deform ops directly into +0x140 (0x52A84C0).
-extern "system" fn guard_collision(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_COLL, a, b, c, d) } }
+extern "system" fn guard_collision(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_COLL, a, b, c, d, 1) } }
 /// Damage sync 0x1C84EA0: 0x52A6380 + 0x554AA30 (recomputes the per-part transform records).
-extern "system" fn guard_damage_sync(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_SYNC, a, b, c, d) } }
+extern "system" fn guard_damage_sync(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_SYNC, a, b, c, d, 2) } }
 /// Transform pass 0x5239BD0: 0x490AE0 moves +0x140 by the records.
-extern "system" fn guard_transform(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_XFORM, a, b, c, d) } }
+extern "system" fn guard_transform(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_XFORM, a, b, c, d, 3) } }
 
 /// Diagnostic: log the first distinct non-target deformation containers seen after the target car's
 /// weights are known (to find other vehicle fragments, e.g. a separate glass mesh).
