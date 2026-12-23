@@ -1763,7 +1763,7 @@ fn is_restore(container: usize) -> bool {
 /// (after the rest of 0x52A5B60: render-instance sync 0x48F230, owner update 0x14002EB40,
 /// container follow-up 0x48EC60) -> entry (next frame: everything between frames). If the doors
 /// drift again, the stage name tells exactly which game step moved the vertices.
-unsafe fn watch_check(st: &mut DentState, p140: usize, stage: &str, container: usize) {
+unsafe fn watch_check(st: &mut DentState, p140: usize, stage: &str, container: usize, subtract_ours: bool) {
     if p140 == 0 { return; }
     let n = st.frame_delta.len();
     if n == 0 { return; }
@@ -1783,8 +1783,14 @@ unsafe fn watch_check(st: &mut DentState, p140: usize, stage: &str, container: u
             let mut mean = [0.0f32; 3];
             let mut m = 0usize;
             for v in base..base + cnt {
-                let cur = read_v3(p140 + v * 0x10);
-                if !cur[0].is_finite() || !cur[1].is_finite() || !cur[2].is_finite() { continue; }
+                let raw = read_v3(p140 + v * 0x10);
+                if !raw[0].is_finite() || !raw[1].is_finite() || !raw[2].is_finite() { continue; }
+                // While our temporary delta sits in +0x140 (old 1.1.5 pipeline: from inject until the
+                // next entry strip), subtract it so the watch always compares the clean game base.
+                let cur = if subtract_ours && v < st.frame_delta.len() {
+                    let d = st.frame_delta[v];
+                    [raw[0] - d[0], raw[1] - d[1], raw[2] - d[2]]
+                } else { raw };
                 let prev = st.watch_prev[v];
                 let d = [cur[0] - prev[0], cur[1] - prev[1], cur[2] - prev[2]];
                 let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
@@ -1813,13 +1819,13 @@ unsafe fn watch_check(st: &mut DentState, p140: usize, stage: &str, container: u
 }
 
 /// Locks DENT and runs watch_check at `+0x140` of `container` for the armed target.
-unsafe fn watch_at(container: usize, stage: &str) {
+unsafe fn watch_at(container: usize, stage: &str, subtract_ours: bool) {
     let p140 = rq(container + OFF_CONT_VERT_WORK);
     if p140 == 0 { return; }
     if let Ok(mut g) = DENT.lock() {
         let st: &mut DentState = &mut g;
         if st.container == container && st.layout_ok {
-            watch_check(st, p140, stage, container);
+            watch_check(st, p140, stage, container, subtract_ours);
         }
     }
 }
@@ -1887,7 +1893,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
     // Checkpoint "update": the game's damage / pose-fit / transform steps inside 0x52A5E00 have
     // already run (before our +0x1B4 hook); compare +0x140 with the clean snapshot from entry.
     if st.container == container && st.layout_ok && st.watch_ready {
-        watch_check(st, p140, "update", container);
+        watch_check(st, p140, "update", container, false);
     }
     // New or previously unvalidated layout: validate the mesh and the part table BEFORE reading
     // them (VirtualQuery is slow, so this happens only on layout changes / retries, never per frame).
@@ -2651,23 +2657,11 @@ unsafe fn finish_frame(container: usize) {
         st.glass_set = false;
     }
     if st.container != container || !st.pending { return; }
-    // Strip the temporary delta from +0x140 right after 0x52A5E00 returns: everything else in the
-    // fragment update (render-instance pose fitting 0x48F230, owner update 0x14002EB40, container
-    // follow-up 0x48EC60) must only see the clean game vertices. frag_update_hook puts the delta
-    // back when 0x52A5B60 returns, so the renderer still sees the deformed +0x140. On a quiet frame
-    // the delta is gone for good (that is the clean restore).
-    if !st.touched.is_empty() && st.p140 != 0 {
-        let stripped = pending_strip_locked(st);
-        st.delta_out = stripped && !st.frame_quiet;
-    } else {
-        st.pending = false;
-        st.delta_out = false;
-        let _ = PENDING_CONT.compare_exchange(container, 0, Ordering::AcqRel, Ordering::Relaxed);
-    }
-    // Checkpoint "postupdate": +0x140 is clean again; anything moved here was changed by the
-    // mask / vtable+0x18 / copy step of 0x52A5E00 itself (or game code during our delta window).
+    // Checkpoint "postupdate": our delta is still in +0x140 (subtract it in the watch); anything
+    // moved here was changed by the mask / vtable+0x18 / copy step of 0x52A5E00 or game code
+    // running during our delta window.
     if st.layout_ok && st.p140 != 0 {
-        watch_check(st, st.p140, "postupdate", container);
+        watch_check(st, st.p140, "postupdate", container, true);
     }
     let pass = st.frame_pass;
     let quiet = st.frame_quiet;
@@ -2682,10 +2676,15 @@ unsafe fn finish_frame(container: usize) {
             st.committed_nonzero = false;
         }
         st.active = false;
-        st.delta_out = false;
         if !any_envelope() && !st.repair_any {
             let _ = TARGET_CONT.compare_exchange(container, 0, Ordering::AcqRel, Ordering::Relaxed);
         }
+    }
+    // The delta stays in +0x140 until the next frame's entry strip: the renderer reads the deformed
+    // working vertices between container updates. The guard hooks strip/re-apply it around every
+    // other game function that touches +0x140.
+    if st.touched.is_empty() {
+        let _ = PENDING_CONT.compare_exchange(container, 0, Ordering::AcqRel, Ordering::Relaxed);
     }
 }
 
@@ -2905,7 +2904,7 @@ extern "system" fn entry_hook(container: usize, a2: usize, a3: usize, a4: usize)
         let _ = std::panic::catch_unwind(|| unsafe { strip_previous(container, t0) });
         // Checkpoint "entry": +0x140 is clean (previous delta stripped); any movement since the
         // last "fragend" checkpoint came from game code running between fragment updates.
-        let _ = std::panic::catch_unwind(|| unsafe { watch_at(container, "entry") });
+        let _ = std::panic::catch_unwind(|| unsafe { watch_at(container, "entry", false) });
         if orig != 0 {
             let f: unsafe extern "system" fn(usize, usize, usize, usize) = unsafe { std::mem::transmute(orig) };
             unsafe { f(container, a2, a3, a4) };
@@ -2962,57 +2961,30 @@ extern "system" fn inject_work(container: usize) {
     }
 }
 
-/// Fragment update detour (0x52A5B60): after the original returns, put our stripped delta back into
-/// +0x140 (unless the target was released or the frame went quiet).
+/// Fragment update detour (0x52A5B60): read-only telemetry checkpoint after the original returns.
+/// Our delta is still in +0x140 here (1.1.5 pipeline); the watch subtracts it, so any movement
+/// logged as [fragend] was made by 0x48F230 (render-instance pose fitting), 0x14002EB40 (owner
+/// update) or 0x48EC60 (container follow-up) inside the rest of the fragment update.
 extern "system" fn frag_update_hook(a: usize, b: usize, c: usize, d: usize) {
     let orig = ORIG_FRAG_UPDATE.load(Ordering::SeqCst);
     if orig != 0 {
         let f: unsafe extern "system" fn(usize, usize, usize, usize) = unsafe { std::mem::transmute(orig) };
         unsafe { f(a, b, c, d) };
     }
-    if let Ok(mut g) = DENT.lock() {
-        let st: &mut DentState = &mut g;
-        if st.delta_out {
-            st.delta_out = false;
-            // Checkpoint "fragend": +0x140 is still clean after 0x48F230 (pose fitting), 0x14002EB40
-            // and 0x48EC60 ran; movement here was made inside the rest of 0x52A5B60.
-            if st.layout_ok && st.p140 != 0 && TARGET_CONT.load(Ordering::Relaxed) != 0 {
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { watch_check(st, st.p140, "fragend", st.container) }));
-            }
-            if TARGET_CONT.load(Ordering::Relaxed) != 0 {
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { pending_reapply_locked(st) }));
+    let _ = std::panic::catch_unwind(|| unsafe {
+        if TARGET_CONT.load(Ordering::Relaxed) == 0 { return; }
+        if let Ok(mut g) = DENT.lock() {
+            let st: &mut DentState = &mut g;
+            if st.container != 0 && st.layout_ok && st.p140 != 0 && st.watch_ready
+                && TARGET_CONT.load(Ordering::Relaxed) == st.container {
+                if st.pending && !st.touched.is_empty() {
+                    watch_check(st, st.p140, "fragend", st.container, true);
+                } else {
+                    watch_check(st, st.p140, "fragend", st.container, false);
+                }
             }
         }
-    }
-}
-
-/// Per-frame driver (script thread): the game pauses the fragment update of a stationary/sleeping
-/// car, so without this the deformation only worked while moving. Calls 0x52A5B60(fragment) when
-/// the target has not been updated for ~45 ms (the hook chain then runs our inject/strip/guards as
-/// usual); while the game updates the fragment itself this does nothing.
-unsafe fn drive_fragment_if_stale() {
-    if !INSTALLED.load(Ordering::Relaxed) { return; }
-    if TARGET_CONT.load(Ordering::Relaxed) == 0 { return; }
-    let frag = FRAG_PTR.load(Ordering::Relaxed);
-    if frag == 0 { return; }
-    let image = IMAGE_BASE.load(Ordering::Relaxed);
-    if image == 0 { return; }
-    let now = crate::beat::now_s();
-    let last = f64::from_bits(LAST_FRAG_BITS.load(Ordering::Relaxed));
-    if now - last < 0.045 { return; }
-    LAST_FRAG_BITS.store(now.to_bits(), Ordering::Relaxed);
-    let f: unsafe extern "system" fn(usize) = std::mem::transmute(image + FN_FRAG_UPDATE);
-    f(frag);
-}
-
-/// Script tick detour (0x3DE2550, chained in front of VISE's script-thread hook).
-extern "system" fn script_tick_hook(a: usize, b: usize, c: usize, d: usize) {
-    let _ = std::panic::catch_unwind(|| unsafe { drive_fragment_if_stale() });
-    let orig = ORIG_SCRIPT_TICK.load(Ordering::SeqCst);
-    if orig != 0 {
-        let f: unsafe extern "system" fn(usize, usize, usize, usize) = unsafe { std::mem::transmute(orig) };
-        unsafe { f(a, b, c, d) };
-    }
+    });
 }
 
 /// Install the two 0x52A5E00 mid-function detours (inject before the +0xF4 check, strip at the common
@@ -3053,17 +3025,12 @@ pub unsafe fn install(image: usize) -> Result<(), String> {
             Err(e) => crate::log(&format!("deform: guard hook not installed at {name} ({e}); the game may absorb the bass flex on that path")),
         }
     }
-    // Re-apply hook on the fragment update 0x52A5B60 and the stationary driver on the per-frame
-    // script tick. Optional for the main effect; a failure is only logged.
+    // Read-only watch checkpoint at the end of the fragment update 0x52A5B60 (diagnostics only;
+    // never calls game code and never writes game memory).
     match hook::detour(&mut at, image + FN_FRAG_UPDATE, &PRO_FRAG_UPDATE,
         frag_update_hook as *const () as usize, false, &ORIG_FRAG_UPDATE, &PATCHES) {
-        Ok(_) => crate::log("deform: fragment update hook installed at 0x52A5B60 (delta stripped after 0x52A5E00, reapplied at return)"),
-        Err(e) => crate::log(&format!("deform: fragment update hook 0x52A5B60 failed ({e}); deformation will only update while the game runs the fragment")),
-    }
-    match hook::detour(&mut at, image + FN_SCRIPT_TICK, &PRO_SCRIPT_TICK,
-        script_tick_hook as *const () as usize, false, &ORIG_SCRIPT_TICK, &PATCHES) {
-        Ok(_) => crate::log("deform: script tick hook installed at 0x3DE2550 (drives the fragment update while stationary)"),
-        Err(e) => crate::log(&format!("deform: script tick hook 0x3DE2550 failed ({e}); no stationary driver")),
+        Ok(_) => crate::log("deform: fragment update watch hook installed at 0x52A5B60 (read-only telemetry)"),
+        Err(e) => crate::log(&format!("deform: fragment update watch hook 0x52A5B60 failed ({e}); [fragend] watch stage unavailable")),
     }
     let up = crate::source::config_num("deform_upload_ms").filter(|v| v.is_finite() && *v >= 1.0).unwrap_or(40.0) as u64;
     UPLOAD_MS.store(up.clamp(1, 1000), Ordering::Relaxed);
