@@ -23,17 +23,16 @@
 //!
 //! Our hooks live around 0x52A5E00:
 //!   - entry of 0x52A5E00 (before 0x52A6380 applies damage and 0x52A68F0 updates transforms): remove
-//!     any leftover delta from +0x140 (safety net; normally the delta was already removed when the
-//!     previous pass returned), so the whole damage / transform-record / solver pipeline always
-//!     works on the clean base.
+//!     the previous frame's delta from +0x140, so the whole damage / transform-record / solver
+//!     pipeline always works on the clean base.
 //!   - 0x52A5E00+0x1B4 (right after 0x490AE0 returns, before the +0xF4 check): add the new bass
 //!     delta to +0x140, ask for an upload pass if needed and let the game's own mask/vtable/copy
-//!     commit base + delta into +0x150.
-//!   - after 0x52A5E00 returns (finish_frame): take the delta out of +0x140 again, so no other game
-//!     system running between frames (collision damage handler 0x238170, damage sync 0x1C84EA0 with
-//!     0x52A6380 + 0x554AA30, transform pass 0x5239BD0 with 0x490AE0, solver pass 0x54F43F0) ever
-//!     reads the bass offset as real deformation. Only +0x150 (the published copy the render side
-//!     keeps) carries the deformed shape between frames.
+//!     commit base + delta into +0x150. The delta stays in +0x140 until the next frame's entry hook
+//!     (the render commit that runs after 0x52A5E00 returns reads the deformed working vertices).
+//!   - every other game entry point that reads +0x140 between frames (secondary solver 0x54F43F0,
+//!     collision handler 0x238170, damage sync 0x1C84EA0, transform pass 0x5239BD0) is wrapped with
+//!     a strip/re-apply guard: the delta is removed before the call and put back after it, so the
+//!     game's damage / transform systems never take the bass offset for real deformation.
 //! A per-vertex damage mask fades the bass weight out where collision damage moved a vertex away
 //! from its bind-pose position, so crumpled panels keep their real shape while intact panels of a
 //! damaged car still flex. No gate bytes, m18/m28 or component objects are involved.
@@ -67,6 +66,24 @@ const FN_SOLVE_PASS: usize = 0x54F43F0;
 /// Prologue of 0x54F43F0: push rbp; push r15; push r14; push r13; push r12; push rsi; push rdi;
 /// push rbx; sub rsp, 0x88 (19 bytes, whole position-independent instructions).
 const PRO_SOLVE_ENTRY: [u8; 19] = [0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x88, 0x00, 0x00, 0x00];
+/// Other game entry points that read/write the working vertex array (+0x140) outside 0x52A5E00.
+/// The bass offset stays in +0x140 between frames for the render commit, so each of them is wrapped
+/// with a strip/re-apply guard: the game must only ever compute damage, transform records and part
+/// transforms from the clean body shape.
+///   0x238170  collision damage handler: applies deform ops directly into +0x140 (0x52A84C0) and
+///             syncs shared vertices; without a guard a hit (curb) bakes bass into the damage state;
+///   0x1C84EA0 damage sync: 0x52A6380 (damage) + 0x554AA30 (recomputes the per-part transform
+///             records from +0x140) and marks broken parts;
+///   0x5239BD0 transform pass: 0x490AE0 moves +0x140 by the records.
+const FN_COLLISION_HANDLER: usize = 0x238170;
+const FN_DAMAGE_SYNC: usize = 0x1C84EA0;
+const FN_TRANSFORM_PASS: usize = 0x5239BD0;
+/// Prologue of 0x238170: push rbp/r15/r14/r13/r12/rsi/rdi/rbx; sub rsp,0x368 (19 bytes).
+const PRO_COLLISION_ENTRY: [u8; 19] = [0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x68, 0x03, 0x00, 0x00];
+/// Prologue of 0x1C84EA0: push r15/r14/rsi/rdi/rbp/rbx; sub rsp,0x28 (12 bytes).
+const PRO_DAMAGE_SYNC_ENTRY: [u8; 12] = [0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x28];
+/// Prologue of 0x5239BD0: push rbp/r15/r14/r13/r12/rsi/rdi/rbx; sub rsp,0xf8 (19 bytes).
+const PRO_TRANSFORM_ENTRY: [u8; 19] = [0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xf8, 0x00, 0x00, 0x00];
 const FN_G15_GET: usize = 0x05049640;
 
 const G15_COUNT: usize = 0x14C;
@@ -255,6 +272,9 @@ static PATCHES: Mutex<Vec<(usize, Vec<u8>, Vec<u8>)>> = Mutex::new(Vec::new());
 static ORIG_INJECT: AtomicUsize = AtomicUsize::new(0);
 static ORIG_ENTRY: AtomicUsize = AtomicUsize::new(0);
 static ORIG_SOLVE: AtomicUsize = AtomicUsize::new(0);
+static ORIG_COLL: AtomicUsize = AtomicUsize::new(0);
+static ORIG_SYNC: AtomicUsize = AtomicUsize::new(0);
+static ORIG_XFORM: AtomicUsize = AtomicUsize::new(0);
 static ENV_BITS: AtomicU32 = AtomicU32::new(0);
 static TARGET_CONT: AtomicUsize = AtomicUsize::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -2118,30 +2138,10 @@ unsafe fn finish_frame(container: usize) {
             let _ = TARGET_CONT.compare_exchange(container, 0, Ordering::AcqRel, Ordering::Relaxed);
         }
     }
-    // Take our bass offset out of +0x140 as soon as the game's pass is done. The dirty mask,
-    // vtable+0x18 and the +0x140 -> +0x150 copy already ran inside 0x52A5E00, so +0x150 keeps the
-    // published deformed copy for the renderer; but every other game system that runs between
-    // frames must only ever see the clean body in +0x140. Leaving the offset there (until the next
-    // frame's entry hook, or relying on a solver hook alone) leaks bass into the collision handler
-    // (0x238170 applies damage straight into +0x140), the damage sync (0x1C84EA0: 0x52A6380 +
-    // 0x554AA30 recompute the per-part transform records from +0x140) and the transform pass
-    // (0x5239BD0: 0x490AE0). The game then takes the bass for real deformation: after a hit the
-    // bonnet drifts off and the rear side panels deform until the rear quarter windows break.
-    {
-        let touched = std::mem::take(&mut st.touched);
-        let p140 = rq(container + OFF_CONT_VERT_WORK);
-        let (max_err, bad) = if p140 != 0 && p140 == st.p140 && !touched.is_empty() {
-            strip_vertices_at(p140, &touched, &mut st.frame_delta, &st.last_written)
-        } else {
-            for &v in &touched { if v < st.frame_delta.len() { st.frame_delta[v] = [0.0; 3]; } }
-            (0.0, 0)
-        };
-        st.touched = touched;
-        st.touched.clear();
-        st.pending = false;
-        st.strip_mismatch = st.strip_mismatch.saturating_add(bad);
-        if max_err * 1000.0 > st.strip_err_mm { st.strip_err_mm = max_err * 1000.0; }
-    }
+    // The bass offset stays in +0x140 until the next frame's entry hook: the render commit that runs
+    // after 0x52A5E00 returns reads the deformed working vertices (stripping them here made the
+    // deformation invisible). To keep the game's damage/transform systems off the offset, every
+    // other entry point that reads +0x140 is wrapped with a strip/re-apply guard (see pending_strip).
 }
 
 /// One vertex of `solver_strip`: returns (clean base to write or None, whether the delta is kept for
@@ -2154,16 +2154,16 @@ fn solver_strip_vertex(cur: [f32; 3], written: [f32; 3], delta: [f32; 3]) -> (Op
     if e <= STRIP_TOL { (sub_delta(cur, delta), true, e) } else { (None, false, e) }
 }
 
-/// Strip our delta before the game's secondary solver pass (0x54F43F0), keeping `touched` and
-/// `frame_delta` so `solver_reapply` can put the same delta back on top of whatever base the solver
-/// produces. Vertices the game already changed (strip mismatch) drop their delta so it is never
-/// added twice. Returns true when something of ours was pending for this container.
-unsafe fn solver_strip(container: usize) -> bool {
+/// Strip our delta before a game function that reads/writes +0x140 outside 0x52A5E00, keeping
+/// `touched` and `frame_delta` so `pending_reapply` can put the same delta back on top of whatever
+/// base the game function produced. Vertices the game already changed (strip mismatch) drop their
+/// delta so it is never added twice. Works for any hooked entry point (no container argument needed:
+/// only the armed target's pending delta is ever kept in +0x140). Returns true when stripped.
+unsafe fn pending_strip() -> bool {
     let mut guard = match DENT.lock() { Ok(g) => g, Err(p) => p.into_inner() };
     let st: &mut DentState = &mut guard;
-    if !st.pending || st.container != container || st.touched.is_empty() { return false; }
-    let p140 = rq(container + OFF_CONT_VERT_WORK);
-    if p140 == 0 || p140 != st.p140 { return false; }
+    if !st.pending || st.touched.is_empty() || st.p140 == 0 { return false; }
+    let p140 = st.p140;
     let mut max_err = 0.0f32;
     let mut bad = 0u32;
     for &v in &st.touched {
@@ -2185,19 +2185,19 @@ unsafe fn solver_strip(container: usize) -> bool {
     st.strip_mismatch = st.strip_mismatch.saturating_add(bad);
     if max_err * 1000.0 > st.strip_err_mm { st.strip_err_mm = max_err * 1000.0; }
     st.pending = false;
-    let _ = PENDING_CONT.compare_exchange(container, 0, Ordering::AcqRel, Ordering::Relaxed);
+    let c = st.container;
+    let _ = PENDING_CONT.compare_exchange(c, 0, Ordering::AcqRel, Ordering::Relaxed);
     st.sstrip_n = st.sstrip_n.saturating_add(1);
     true
 }
 
-/// Put the kept delta back after the solver pass produced its base (the solver may have transformed
-/// the vertices, so the exact written value is refreshed for the next strip check).
-unsafe fn solver_reapply(container: usize) {
+/// Put the kept delta back after the guarded game function produced its base (it may have moved the
+/// vertices, so the exact written value is refreshed for the next strip check).
+unsafe fn pending_reapply() {
     let mut guard = match DENT.lock() { Ok(g) => g, Err(p) => p.into_inner() };
     let st: &mut DentState = &mut guard;
-    if st.container != container || st.touched.is_empty() { return; }
-    let p140 = rq(container + OFF_CONT_VERT_WORK);
-    if p140 == 0 || p140 != st.p140 { return; }
+    if st.touched.is_empty() || st.p140 == 0 { return; }
+    let p140 = st.p140;
     for &v in &st.touched {
         if v >= st.frame_delta.len() { continue; }
         let d = st.frame_delta[v];
@@ -2210,26 +2210,36 @@ unsafe fn solver_reapply(container: usize) {
         }
     }
     st.pending = true;
-    PENDING_CONT.store(container, Ordering::Relaxed);
+    let c = st.container;
+    PENDING_CONT.store(c, Ordering::Relaxed);
 }
 
-/// Entry detour of the game's secondary solver pass 0x54F43F0(container, part, ...): while our
-/// delta is pending in +0x140 it must never be read by 0x52A6380 / 0x52A68F0 / 0x490AE0, otherwise
-/// the game's persistent part transforms absorb the bass flex. Strip before, re-apply after.
-extern "system" fn solve_hook(container: usize, part: usize, a3: usize, a4: usize) {
-    let orig = ORIG_SOLVE.load(Ordering::SeqCst);
+/// Calls a guarded game function: when our bass delta is pending in +0x140 it is stripped before
+/// the call and re-applied after it, so the game always works on the clean body shape.
+#[inline]
+unsafe fn guard_call(orig_atomic: &AtomicUsize, a: usize, b: usize, c: usize, d: usize) {
     let mut stripped = false;
-    if container != 0 && (container == TARGET_CONT.load(Ordering::Relaxed) || PENDING_CONT.load(Ordering::Relaxed) == container) {
-        stripped = std::panic::catch_unwind(|| unsafe { solver_strip(container) }).unwrap_or(false);
+    if PENDING_CONT.load(Ordering::Relaxed) != 0 {
+        stripped = std::panic::catch_unwind(|| unsafe { pending_strip() }).unwrap_or(false);
     }
+    let orig = orig_atomic.load(Ordering::SeqCst);
     if orig != 0 {
         let f: unsafe extern "system" fn(usize, usize, usize, usize) = unsafe { std::mem::transmute(orig) };
-        unsafe { f(container, part, a3, a4) };
+        unsafe { f(a, b, c, d) };
     }
     if stripped {
-        let _ = std::panic::catch_unwind(|| unsafe { solver_reapply(container) });
+        let _ = std::panic::catch_unwind(|| unsafe { pending_reapply() });
     }
 }
+
+/// Secondary solver pass 0x54F43F0: 0x52A6380 (damage) + 0x52A68F0 (records) + 0x490AE0.
+extern "system" fn guard_solve(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_SOLVE, a, b, c, d) } }
+/// Collision damage handler 0x238170: applies deform ops directly into +0x140 (0x52A84C0).
+extern "system" fn guard_collision(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_COLL, a, b, c, d) } }
+/// Damage sync 0x1C84EA0: 0x52A6380 + 0x554AA30 (recomputes the per-part transform records).
+extern "system" fn guard_damage_sync(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_SYNC, a, b, c, d) } }
+/// Transform pass 0x5239BD0: 0x490AE0 moves +0x140 by the records.
+extern "system" fn guard_transform(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_XFORM, a, b, c, d) } }
 
 /// Diagnostic: log the first distinct non-target deformation containers seen after the target car's
 /// weights are known (to find other vehicle fragments, e.g. a separate glass mesh).
@@ -2408,18 +2418,26 @@ pub unsafe fn install(image: usize) -> Result<(), String> {
         crate::log(&format!("deform: inject hook failed ({e}); rolled back {n} hook(s)"));
         return Err(e);
     }
-    // The secondary solver pass is installed last so undo_detours removes it first. It is optional
-    // for the bass flex itself (the main hooks work without it), so a failure is only logged.
-    let solve_site = image + FN_SOLVE_PASS;
-    let solve_ok = match hook::detour(&mut at, solve_site, &PRO_SOLVE_ENTRY,
-        solve_hook as *const () as usize, false, &ORIG_SOLVE, &PATCHES) {
-        Ok(_) => true,
-        Err(e) => { crate::log(&format!("deform: solver hook not installed at 0x54F43F0 ({e}); the game's solver may absorb the bass flex")); false }
-    };
+    // Guard hooks for the other +0x140 entry points. They are installed last so undo_detours
+    // removes them first. Each is optional for the bass flex itself (the main hooks work without
+    // it), so a failure is only logged.
+    let guards: [(&str, usize, &[u8], usize, &AtomicUsize); 4] = [
+        ("0x54F43F0", FN_SOLVE_PASS, &PRO_SOLVE_ENTRY, guard_solve as *const () as usize, &ORIG_SOLVE),
+        ("0x238170", FN_COLLISION_HANDLER, &PRO_COLLISION_ENTRY, guard_collision as *const () as usize, &ORIG_COLL),
+        ("0x1C84EA0", FN_DAMAGE_SYNC, &PRO_DAMAGE_SYNC_ENTRY, guard_damage_sync as *const () as usize, &ORIG_SYNC),
+        ("0x5239BD0", FN_TRANSFORM_PASS, &PRO_TRANSFORM_ENTRY, guard_transform as *const () as usize, &ORIG_XFORM),
+    ];
+    let mut guards_ok = 0u32;
+    for (name, rva, pro, f, orig) in guards {
+        match hook::detour(&mut at, image + rva, pro, f, false, orig, &PATCHES) {
+            Ok(_) => guards_ok += 1,
+            Err(e) => crate::log(&format!("deform: guard hook not installed at {name} ({e}); the game may absorb the bass flex on that path")),
+        }
+    }
     let up = crate::source::config_num("deform_upload_ms").filter(|v| v.is_finite() && *v >= 1.0).unwrap_or(40.0) as u64;
     UPLOAD_MS.store(up.clamp(1, 1000), Ordering::Relaxed);
     INSTALLED.store(true, Ordering::SeqCst);
-    crate::log(&format!("deform: container update hooks installed at 0x52A5E00 entry / +0x1B4 (upload every {up} ms), solver strip at 0x54F43F0: {}", if solve_ok { "on" } else { "off" }));
+    crate::log(&format!("deform: container update hooks installed at 0x52A5E00 entry / +0x1B4 (upload every {up} ms), +0x140 guards: {guards_ok}/4"));
     Ok(())
 }
 

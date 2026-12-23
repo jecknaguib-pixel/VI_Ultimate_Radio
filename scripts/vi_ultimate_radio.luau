@@ -1501,6 +1501,7 @@ bass_shake = {
     clock = 0, last_event = -10,
     cam_started = false, cam_retry_at = 0,
     fps_est = 30, f_shiver = 11, f_buzz = 12, f_susp = 11.5, susp_phase = 0,
+    bpm_phase = 0, bpm_pulse = 0, bpm_beat_at = -10, bpm_ok = false,
     punch_prev = 0, punch_phase = -1, punch_gain = 0, punch_next = 0,
     rattle_frames = 0, rattle_x = 0, rattle_y = 0, rattle_z = 0, rattle_signal = 0.0,
     vis_on = false, active = false,
@@ -1904,15 +1905,20 @@ local function update_body_shake(dt: number)
     local ok_ex, exists = pcall(vise.native.call, "ENTITY::DOES_ENTITY_EXIST", "h->b", veh)
     if not ok_ex or exists ~= true then return end
 
-    -- One steady vertical sine carrier; the slowly smoothed envelope keeps the travel stable (no fast/slow jumps).
-    -- In frame-generation mode the frequency follows the base fps at a lower ratio, so the same
-    -- acceleration gives a larger visible travel (~1 cm): the car moves as an object, which the
-    -- generator tracks with real motion vectors, and the panel deformation rides on top of it.
-    local accel = SUSP_ACCEL
-    if bass_shake.fg then
-        accel = math.clamp(0.010 * (TAU * bass_shake.f_susp) ^ 2, SUSP_ACCEL, 6.5)
+    -- Suspension pump: with a confident tempo the vertical carrier is locked to the beat (one
+    -- heave cycle per beat, cosine peaks on the beat); otherwise it falls back to the fps-scaled
+    -- carrier. The force follows the bass drive (cur * (0.75 + 0.55 * punch)): target travel at
+    -- full bass is ~1 cm at any tempo (accel = travel * (2*pi*f)^2, clamped), so quiet bass barely
+    -- moves the car and loud bass moves it more. The car moves as an object with real motion
+    -- vectors (frame generation tracks it), and the panel deformation rides on top.
+    local f_bounce = bass_shake.f_susp
+    local wave = math.sin(bass_shake.susp_phase)
+    if bass_shake.bpm_ok then
+        f_bounce = (bass_shake.bpm or 0) / 60.0
+        wave = math.cos(TAU * bass_shake.bpm_phase)
     end
-    local fz = accel * bass_shake.susp_amp * bass_shake.near * math.sin(bass_shake.susp_phase)
+    local accel = math.clamp(0.010 * (TAU * f_bounce) ^ 2, 0.35, 8.0)
+    local fz = accel * bass_shake.body_amp * bass_shake.near * wave
     if math.abs(fz) > 0.0005 then
         -- Offset is exactly 0: no pitch/roll torque, the body only moves straight up and down.
         local ok_force = pcall(vise.native.call, "ENTITY::APPLY_FORCE_TO_ENTITY", "h,i32,v3,v3,i32,b,b,b,b,b->",
@@ -1997,6 +2003,29 @@ local function update_bass_shake(dt: number)
     local susp_rate = if bass_shake.cur > bass_shake.susp_amp then SUSP_ATTACK else SUSP_RELEASE
     bass_shake.susp_amp += (bass_shake.cur - bass_shake.susp_amp) * math.min(1, dt * susp_rate)
     if bass_shake.cur <= 0.001 and bass_shake.susp_amp < 0.004 then bass_shake.susp_amp = 0.0 end
+    -- BPM-synced suspension: the phase runs at the measured tempo (one heave cycle per beat); a
+    -- real beat onset re-locks the phase when it drifts. Without a confident tempo the carrier
+    -- falls back to the fps-scaled frequency above.
+    local bpm_n = bass_shake.bpm or 0
+    local conf_n = bass_shake.conf or 0
+    bass_shake.bpm_ok = conf_n > 0.15 and bpm_n > 60.0 and bpm_n < 200.0
+    if bass_shake.bpm_ok then
+        local period = 60.0 / bpm_n
+        local ph = bass_shake.bpm_phase + dt / period
+        local rebeat = false
+        if ph >= 1.0 then ph = ph - 1.0; rebeat = true end
+        local since = bass_shake.clock - (bass_shake.bpm_beat_at or -10)
+        if not rebeat and bass_shake.beat_target > 0.55 and ph > 0.35 and since > period * 0.5 then
+            ph = 0.0; rebeat = true
+            bass_shake.bpm_pulse = math.max(bass_shake.bpm_pulse, 0.85)
+        end
+        if rebeat then bass_shake.bpm_pulse = 1.0; bass_shake.bpm_beat_at = bass_shake.clock end
+        bass_shake.bpm_phase = ph
+        bass_shake.bpm_pulse = bass_shake.bpm_pulse * math.exp(-dt / 0.2)
+    else
+        bass_shake.bpm_phase = 0.0
+        bass_shake.bpm_pulse = bass_shake.bpm_pulse * math.exp(-dt / 0.08)
+    end
     -- Kick/808 punch: one short dip + nod per rising edge, with a small cooldown.
     if bass_shake.punch > 0.22 and bass_shake.punch > bass_shake.punch_prev + 0.015 and bass_shake.clock >= bass_shake.punch_next then
         bass_shake.punch_phase = 0.0
