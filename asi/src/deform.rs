@@ -586,6 +586,11 @@ struct DentState {
     pending: bool,
     /// Our delta was stripped after 0x52A5E00 and must be re-applied when 0x52A5B60 returns.
     delta_out: bool,
+    /// Door/panel watch (diagnostic): clean +0x140 snapshot at the previous checkpoint and logger.
+    watch_prev: Vec<[f32; 3]>,
+    watch_ready: bool,
+    watch_last: [f64; 4],
+    watch_logs: u32,
     frame_wrote_f4: bool,
     frame_pass: bool,
     frame_quiet: bool,
@@ -614,7 +619,7 @@ static DENT: LazyLock<Mutex<DentState>> = LazyLock::new(|| Mutex::new(DentState 
     side_dc: 0.0, env_slow: 0.0, sub_slow: 0.0, kick_slow: 0.0, have_time: false, last_call: Instant::now(),
     active: false, dumped: false, last_force: None, calls: 0, forces: 0,
     prev_max: 0.0, committed_nonzero: false, committed_touched: 0,
-    pending: false, delta_out: false, frame_wrote_f4: false, frame_pass: false, frame_quiet: false,
+    pending: false, delta_out: false, watch_prev: Vec::new(), watch_ready: false, watch_last: [-10.0; 4], watch_logs: 0, frame_wrote_f4: false, frame_pass: false, frame_quiet: false,
     last_log: Instant::now() - Duration::from_secs(99), last_msg: String::new(),
     cut_v: 0, fade_v: 0, strip_mismatch: 0, strip_err_mm: 0.0, inj_ns: 0, strip_ns: 0, frame_n: 0, sstrip_n: 0,
 }));
@@ -636,6 +641,8 @@ static CLICK_BITS: AtomicU32 = AtomicU32::new(0);
 static BEAT_BITS: AtomicU32 = AtomicU32::new(0);
 /// Visual suspension heave in metres (signed, sent by Lua in deform_op "susp"), clamped in inject.
 static SUSP_BITS: AtomicU32 = AtomicU32::new(0);
+/// Vehicle speed in m/s from Lua (deform_op "spd"), for the door/panel watch log.
+static SPD_BITS: AtomicU32 = AtomicU32::new(0);
 
 #[inline]
 unsafe fn read_v3(p: usize) -> [f32; 3] {
@@ -1748,6 +1755,75 @@ fn is_restore(container: usize) -> bool {
 /// vertices in +0x140 and before the +0xF4 check / dirty mask / vtable+0x18 / copy to +0x150.
 /// No VirtualQuery or allocation in the per-frame path (layout pointers are validated only when
 /// they change; VirtualQuery costs milliseconds in this process).
+/// Diagnostic door/panel watch: compares the clean +0x140 vertices of every flagged part with the
+/// snapshot taken at the previous checkpoint and logs which parts moved and by how much, with the
+/// current vehicle speed. Checkpoints: entry (after the previous delta was stripped, before the
+/// game's damage/pose/transform steps) -> update (start of our inject, after those steps) ->
+/// postupdate (right after our delta is stripped again, after mask/copy/vtable+0x18) -> fragend
+/// (after the rest of 0x52A5B60: render-instance sync 0x48F230, owner update 0x14002EB40,
+/// container follow-up 0x48EC60) -> entry (next frame: everything between frames). If the doors
+/// drift again, the stage name tells exactly which game step moved the vertices.
+unsafe fn watch_check(st: &mut DentState, p140: usize, stage: &str, container: usize) {
+    if p140 == 0 { return; }
+    let n = st.frame_delta.len();
+    if n == 0 { return; }
+    if !st.watch_ready || st.watch_prev.len() != n {
+        st.watch_prev = vec![[0.0f32; 3]; n];
+        for v in 0..n { st.watch_prev[v] = read_v3(p140 + v * 0x10); }
+        st.watch_ready = true;
+        return;
+    }
+    let mut s = String::new();
+    for pass in 0..2 {
+        let list_len = if pass == 0 { st.flagged.len() } else { st.extra.len() };
+        for li in 0..list_len {
+            let (pidx, base, cnt) = if pass == 0 { st.flagged[li] } else { st.extra[li] };
+            if cnt == 0 || base + cnt > n { continue; }
+            let mut mx = 0.0f32;
+            let mut mean = [0.0f32; 3];
+            let mut m = 0usize;
+            for v in base..base + cnt {
+                let cur = read_v3(p140 + v * 0x10);
+                if !cur[0].is_finite() || !cur[1].is_finite() || !cur[2].is_finite() { continue; }
+                let prev = st.watch_prev[v];
+                let d = [cur[0] - prev[0], cur[1] - prev[1], cur[2] - prev[2]];
+                let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                if dist > mx { mx = dist; }
+                mean[0] += d[0]; mean[1] += d[1]; mean[2] += d[2];
+                m += 1;
+                st.watch_prev[v] = cur;
+            }
+            if m > 0 && mx * 100.0 >= 0.5 {
+                let stb = if st.states_ptr != 0 && pidx < st.nparts { rb(st.states_ptr + pidx) } else { 0xFF };
+                let mf = st.mf_flags.get(pidx).copied().unwrap_or(0);
+                let fl = if st.parts_ptr != 0 { std::ptr::read_unaligned((st.parts_ptr + pidx * 0x16) as *const u16) } else { 0 };
+                s.push_str(&format!(" p{pidx}[d={:.1}cm mean=({:+.1},{:+.1},{:+.1}) st={stb:#x} fl={fl:#x} m20=0x{mf:x}]",
+                    mx * 100.0, mean[0] / m as f32 * 100.0, mean[1] / m as f32 * 100.0, mean[2] / m as f32 * 100.0));
+            }
+        }
+    }
+    let now_s = crate::beat::now_s();
+    let si = match stage { "entry" => 0usize, "update" => 1, "postupdate" => 2, _ => 3 };
+    if !s.is_empty() && now_s - st.watch_last[si] >= 0.35 && st.watch_logs < 500 {
+        st.watch_last[si] = now_s;
+        st.watch_logs += 1;
+        let spd = f32::from_bits(SPD_BITS.load(Ordering::Relaxed));
+        crate::log(&format!("deform watch [{stage}] cont {container:#x} spd {spd:.2} t {now_s:.1}:{s}"));
+    }
+}
+
+/// Locks DENT and runs watch_check at `+0x140` of `container` for the armed target.
+unsafe fn watch_at(container: usize, stage: &str) {
+    let p140 = rq(container + OFF_CONT_VERT_WORK);
+    if p140 == 0 { return; }
+    if let Ok(mut g) = DENT.lock() {
+        let st: &mut DentState = &mut g;
+        if st.container == container && st.layout_ok {
+            watch_check(st, p140, stage, container);
+        }
+    }
+}
+
 unsafe fn inject_target(container: usize, t0: Instant) {
     let now = Instant::now();
     // Read the analyzer snapshot directly (updated on the audio thread every 256-frame block,
@@ -1808,6 +1884,11 @@ unsafe fn inject_target(container: usize, t0: Instant) {
     if mesh == 0 || p140 == 0 || nparts == 0 || nparts > 4096 { return; }
     let parts = rq(mesh + 0x30);
     if parts == 0 { return; }
+    // Checkpoint "update": the game's damage / pose-fit / transform steps inside 0x52A5E00 have
+    // already run (before our +0x1B4 hook); compare +0x140 with the clean snapshot from entry.
+    if st.container == container && st.layout_ok && st.watch_ready {
+        watch_check(st, p140, "update", container);
+    }
     // New or previously unvalidated layout: validate the mesh and the part table BEFORE reading
     // them (VirtualQuery is slow, so this happens only on layout changes / retries, never per frame).
     let states = rq(container + OFF_CONT_STATES);
@@ -1878,6 +1959,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
             st.flagged.clear();
             st.extra.clear(); st.glass_set = false;
             st.mf_flags.clear(); st.mf_rec.clear(); st.mf_base.clear(); st.prev_modes.clear();
+            st.watch_prev.clear(); st.watch_ready = false; st.watch_logs = 0;
         } else {
             // same car, layout changed (part flags/counts/pointer): rebuild weights, keep the oscillator
             // phase so the panels do not jump.
@@ -1898,6 +1980,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
             st.flagged.clear();
             st.extra.clear(); st.glass_set = false;
             st.mf_flags.clear(); st.mf_rec.clear(); st.mf_base.clear(); st.prev_modes.clear();
+            st.watch_prev.clear(); st.watch_ready = false; st.watch_logs = 0;
             if st.has_bind && st.bind_pos.len() != maxv { st.has_bind = false; st.bind_pos.clear(); st.bind_mesh = 0; st.bind_cont = 0; }
             let _ = (p140_changed, old_maxv);
         }
@@ -1936,6 +2019,11 @@ unsafe fn inject_target(container: usize, t0: Instant) {
             st.active = false;
             return;
         }
+    }
+    if !st.watch_ready && st.layout_ok {
+        st.watch_prev = vec![[0.0f32; 3]; maxv];
+        for v in 0..maxv { st.watch_prev[v] = read_v3(p140 + v * 0x10); }
+        st.watch_ready = true;
     }
     if !st.active && any_env {
         st.active = true;
@@ -2576,6 +2664,11 @@ unsafe fn finish_frame(container: usize) {
         st.delta_out = false;
         let _ = PENDING_CONT.compare_exchange(container, 0, Ordering::AcqRel, Ordering::Relaxed);
     }
+    // Checkpoint "postupdate": +0x140 is clean again; anything moved here was changed by the
+    // mask / vtable+0x18 / copy step of 0x52A5E00 itself (or game code during our delta window).
+    if st.layout_ok && st.p140 != 0 {
+        watch_check(st, st.p140, "postupdate", container);
+    }
     let pass = st.frame_pass;
     let quiet = st.frame_quiet;
     // Our +0xF4 bit (if we set it) stays set through the render commit that runs right after
@@ -2810,6 +2903,9 @@ extern "system" fn entry_hook(container: usize, a2: usize, a3: usize, a4: usize)
         if a2 != 0 { RENDER_OBJ.store(a2, Ordering::Relaxed); }
         let t0 = Instant::now();
         let _ = std::panic::catch_unwind(|| unsafe { strip_previous(container, t0) });
+        // Checkpoint "entry": +0x140 is clean (previous delta stripped); any movement since the
+        // last "fragend" checkpoint came from game code running between fragment updates.
+        let _ = std::panic::catch_unwind(|| unsafe { watch_at(container, "entry") });
         if orig != 0 {
             let f: unsafe extern "system" fn(usize, usize, usize, usize) = unsafe { std::mem::transmute(orig) };
             unsafe { f(container, a2, a3, a4) };
@@ -2878,6 +2974,11 @@ extern "system" fn frag_update_hook(a: usize, b: usize, c: usize, d: usize) {
         let st: &mut DentState = &mut g;
         if st.delta_out {
             st.delta_out = false;
+            // Checkpoint "fragend": +0x140 is still clean after 0x48F230 (pose fitting), 0x14002EB40
+            // and 0x48EC60 ran; movement here was made inside the rest of 0x52A5B60.
+            if st.layout_ok && st.p140 != 0 && TARGET_CONT.load(Ordering::Relaxed) != 0 {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { watch_check(st, st.p140, "fragend", st.container) }));
+            }
             if TARGET_CONT.load(Ordering::Relaxed) != 0 {
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { pending_reapply_locked(st) }));
             }
@@ -2983,6 +3084,7 @@ pub fn teardown() {
     BEAT_BITS.store(0, Ordering::Relaxed);
     LAST_OP_BITS.store(0, Ordering::Relaxed);
     SUSP_BITS.store(0, Ordering::Relaxed);
+    SPD_BITS.store(0, Ordering::Relaxed);
     ARM_ACTIVE.store(false, Ordering::Relaxed);
     TARGET_CONT.store(0, Ordering::Relaxed);
     FRAG_PTR.store(0, Ordering::Relaxed);
@@ -3020,7 +3122,7 @@ pub fn teardown() {
         }
         st.glass_set = false; st.extra.clear();
         st.part_mode.clear(); st.part_xf.clear(); st.part_rot.clear(); st.repair_any = false; st.pub_off = 0.0;
-        st.active = false; st.pending = false; st.delta_out = false; st.weights_ready = false; st.frame_wrote_f4 = false;
+        st.active = false; st.pending = false; st.delta_out = false; st.watch_ready = false; st.watch_prev.clear(); st.weights_ready = false; st.frame_wrote_f4 = false;
         for d in st.frame_delta.iter_mut() { *d = [0.0; 3]; }
     }
     PENDING_CONT.store(0, Ordering::Relaxed);
@@ -3193,6 +3295,7 @@ pub fn restore(reason: &str) {
     BEAT_BITS.store(0, Ordering::Relaxed);
     LAST_OP_BITS.store(0, Ordering::Relaxed);
     SUSP_BITS.store(0, Ordering::Relaxed);
+    SPD_BITS.store(0, Ordering::Relaxed);
     ARM_ACTIVE.store(false, Ordering::Relaxed);
     let (image, c01, was_active) = match STATE.lock() {
         Ok(mut st) => {
@@ -3304,6 +3407,7 @@ pub fn op_cmd(payload: &str) {
     let click_v = crate::vise_bridge::json_get(payload, "click").and_then(|v| v.trim().parse::<f32>().ok());
     let beat_v = crate::vise_bridge::json_get(payload, "beat").and_then(|v| v.trim().parse::<f32>().ok());
     let susp_v = crate::vise_bridge::json_get(payload, "susp").and_then(|v| v.trim().parse::<f32>().ok());
+    let spd_v = crate::vise_bridge::json_get(payload, "spd").and_then(|v| v.trim().parse::<f32>().ok());
     let image = match crate::find_image() { Some((b, _)) => b, None => return };
     let now = Instant::now();
     let veh = current_vehicle(image);
@@ -3490,6 +3594,7 @@ pub fn op_cmd(payload: &str) {
         if let Some(s) = click_v { CLICK_BITS.store(s.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
         if let Some(s) = beat_v { BEAT_BITS.store(s.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
         if let Some(s) = susp_v { if s.is_finite() { SUSP_BITS.store(s.clamp(-0.05, 0.05).to_bits(), Ordering::Relaxed); } }
+        if let Some(s) = spd_v { if s.is_finite() { SPD_BITS.store(s.max(0.0).to_bits(), Ordering::Relaxed); } }
         ENV_BITS.store(env.to_bits(), Ordering::Relaxed);
         ARM_ACTIVE.store(true, Ordering::Relaxed);
         let prev = TARGET_CONT.swap(container, Ordering::Relaxed);

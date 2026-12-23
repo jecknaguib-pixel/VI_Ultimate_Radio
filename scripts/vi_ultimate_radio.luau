@@ -2279,10 +2279,17 @@ local function update_deform(dt: number)
         deform_ctl.last_env = env
         if deform_ctl.last_send < 0 or hair_ctl.clock - deform_ctl.last_send >= 0.02 then
             deform_ctl.last_send = hair_ctl.clock
+            -- Vehicle speed for the ASI door/panel watch log (to tell "doors drift while parked"
+            -- from normal door animation when getting in/out).
+            local spd = 0.0
+            if type(vise.native) == "table" and type(vise.native.call) == "function" then
+                local oks, sv = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
+                if oks and type(sv) == "number" then spd = sv end
+            end
             send({ cmd = "deform_op", on = true, env = string.format("%.3f", env), sub = string.format("%.3f", sub),
                 kick = string.format("%.3f", kick), click = string.format("%.3f", click), beat = string.format("%.3f", beat),
                 punch = string.format("%.3f", punch), str = string.format("%.3f", strength),
-                susp = string.format("%.4f", bass_shake.susp_z or 0.0) })
+                susp = string.format("%.4f", bass_shake.susp_z or 0.0), spd = string.format("%.2f", spd) })
         end
     elseif deform_ctl.active and hair_ctl.clock - deform_ctl.quiet_since >= 5.0 then
         -- Short bass gaps are handled by the hook's own 0.15 s timeout (it decays and restores
@@ -2300,7 +2307,9 @@ local function update_deform(dt: number)
                 local okr, ratio = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO", "h,i32->f32", veh, idx)
                 angles[idx + 1] = if okr and type(ratio) == "number" then string.format("%.2f", ratio) else "?"
             end
-            door_txt = " doors=" .. table.concat(angles, ",")
+            local oks, sv = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
+            local spd = if oks and type(sv) == "number" then sv else 0.0
+            door_txt = string.format(" spd=%.2f doors=%s", spd, table.concat(angles, ","))
         end
         vise.log(string.format("deform dbg: active=%s drive=%.2f env=%.2f%s", tostring(deform_ctl.active), drive, deform_ctl.last_env or 0.0, door_txt))
     end
