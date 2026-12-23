@@ -2214,7 +2214,8 @@ end
 local WAKE_PARTS = { 0x659da09b, 0xb55e9119, 0xbc96a7e5, 0xe179bcee, 0x8d48fd33, 0x6801c9cc, 0x98303b0f }
 
 local function deform_init_wake(veh: any, sid: number, n: number)
-    pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_PART_DAMAGE", "h,i32,f32,b,b,h,i32->", veh, sid, 1.0, false, false, veh, 0)
+    -- The ASI creates the game's deformation container itself through the engine's ensure-container
+    -- function (no damage poke needed); this command only logs which panel the car has.
     send({ cmd = "deform_wake", part = tostring(sid), n = tostring(n) })
 end
 

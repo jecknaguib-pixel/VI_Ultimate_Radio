@@ -464,6 +464,8 @@ struct WeightPlan {
     nv: usize,
     bbox: [f32; 6],
     calib: [GroupCalib; 4],
+    /// Vertices per group whose direction the geometry pass turned by more than ~15 degrees.
+    geom_dev: [u32; 4],
 }
 
 struct DentState {
@@ -525,6 +527,9 @@ struct DentState {
     beat_phase: f32,
     beat_pulse: f32,
     beat_prev: f32,
+    /// Slow follower of the side (doors/wings) drive: subtracted before the modal oscillator so the
+    /// doors flex in and out around their flush rest pose instead of sitting deflected outward.
+    side_dc: f32,
     env_slow: f32,
     sub_slow: f32,
     kick_slow: f32,
@@ -565,7 +570,7 @@ static DENT: LazyLock<Mutex<DentState>> = LazyLock::new(|| Mutex::new(DentState 
     part_mode: Vec::new(), part_xf: Vec::new(), part_rot: Vec::new(), repair_any: false, pub_off: 0.0, scan: Vec::new(),
     weights_ready: false, groups: 0, static_parts: 0, calib: [GroupCalib::default(); 4],
     moved_g: [0; 4], max_g: [0.0; 4], dead_t: [0.0; 4], ox: [0.0; 4], ov: [0.0; 4], beat_phase: 0.0, beat_pulse: 0.0, beat_prev: 0.0,
-    env_slow: 0.0, sub_slow: 0.0, kick_slow: 0.0, have_time: false, last_call: Instant::now(),
+    side_dc: 0.0, env_slow: 0.0, sub_slow: 0.0, kick_slow: 0.0, have_time: false, last_call: Instant::now(),
     active: false, dumped: false, last_force: None, calls: 0, forces: 0,
     prev_max: 0.0, committed_nonzero: false, committed_touched: 0,
     pending: false, frame_wrote_f4: false, frame_pass: false, frame_quiet: false,
@@ -724,6 +729,15 @@ fn group_drive(sub_g: f32, kick_g: f32, click_g: f32, punch_g: f32, beat_g: f32,
     ]
 }
 
+/// Zero-mean side (doors/wings) drive: `dc` follows the sustained level with a 0.35 s time constant
+/// and the returned drive is the transient excess over it, so the side modal oscillator rings in and
+/// out around the flush rest pose instead of holding the doors deflected outward (pure, unit-tested).
+fn side_drive_ac(drive: f32, dc: &mut f32, dt: f32) -> f32 {
+    if !(dt > 0.0002) { return drive; }
+    *dc += (drive - *dc) * (dt / 0.35).min(1.0);
+    (drive - *dc).clamp(-1.0, 1.0)
+}
+
 /// Modal frequencies (Hz) of the four response groups (roof, bonnet/boot, doors/wings, bumpers).
 /// Without frame generation the panels keep their original 2/4/6/8 Hz. With FG the vertex flex has
 /// no motion vectors and the generator interpolates linearly between base frames, so a 6-8 Hz flex
@@ -867,6 +881,127 @@ fn up_dir(x: f32, y: f32) -> [f32; 3] {
     let d = [-x * 0.06, y, 1.0];
     let dl = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);
     [d[0] / dl, d[1] / dl, d[2] / dl]
+}
+
+/// Fibonacci-lattice directions on the unit sphere (used by the convex-envelope normal field).
+fn sphere_dirs(n: usize) -> Vec<[f32; 3]> {
+    let mut out = Vec::with_capacity(n);
+    let ga = std::f32::consts::PI * (3.0 - 5.0f32.sqrt());
+    for i in 0..n {
+        let z = 1.0 - 2.0 * (i as f32 + 0.5) / n as f32;
+        let r = (1.0 - z * z).max(0.0).sqrt();
+        let th = ga * i as f32;
+        out.push([r * th.cos(), r * th.sin(), z]);
+    }
+    out
+}
+
+/// Support-function convex-envelope normal and depth at point `p` (support values `h[j]` =
+/// max over car vertices of dot(dirs[j], v)). Returns the smoothed outward normal of the car's
+/// convex hull nearest to `p` and how deep inside the hull `p` lies (`depth` ~ 0 on the outer skin,
+/// large for inner structure / cage centres). Pure, unit-tested.
+fn envelope_normal(dirs: &[[f32; 3]], h: &[f32], p: [f32; 3]) -> ([f32; 3], f32) {
+    let mut best = f32::NEG_INFINITY;
+    let mut s = Vec::with_capacity(dirs.len());
+    for (j, u) in dirs.iter().enumerate() {
+        let v = u[0] * p[0] + u[1] * p[1] + u[2] * p[2] - h[j];
+        if v.is_finite() && v > best { best = v; }
+        s.push(v);
+    }
+    if !best.is_finite() { return ([0.0, 0.0, 1.0], f32::INFINITY); }
+    let eps = 0.025f32;
+    let mut acc = [0.0f32; 3];
+    for (j, u) in dirs.iter().enumerate() {
+        let e = (s[j] - best) / eps;
+        if e > -12.0 {
+            let w = e.exp();
+            acc[0] += u[0] * w; acc[1] += u[1] * w; acc[2] += u[2] * w;
+        }
+    }
+    let len = (acc[0] * acc[0] + acc[1] * acc[1] + acc[2] * acc[2]).sqrt();
+    let n = if len.is_finite() && len > 1e-6 { [acc[0] / len, acc[1] / len, acc[2] / len] } else { [0.0, 0.0, 1.0] };
+    (n, (-best).max(0.0))
+}
+
+/// Generic auto-calibration of deformation directions from the car's shape. The car's vertices form
+/// a convex envelope; at every weighted vertex we take the envelope's outward normal there (the way
+/// that piece of bodywork faces the outside) and blend it with the region's canonical direction
+/// (roof/bonnet/boot: up, doors/wings: sideways, bumpers: front/rear). A sloped hood, fastback tail
+/// or vertical tailgate therefore moves along its own outward normal instead of a fixed world axis,
+/// while inner cage structure (deep inside the envelope) and regions whose hull normal disagrees
+/// with the canonical axis keep the proven direction. The result is a pure function of position, so
+/// duplicated part vertices stay welded. Returns the number of vertices whose direction was changed
+/// by more than ~15 degrees, per group (diagnostics/tests).
+fn geometry_refine(basepos: &[[f32; 3]], flagged: &[(usize, usize, usize)], extra: &[(usize, usize, usize)],
+                   cx: f32, cy: f32, hx: f32, hy: f32, zmin: f32, lz: f32,
+                   vwt: &mut [f32], vdir: &mut [[f32; 3]], vgrp: &mut [u8]) -> [u32; 4] {
+    let maxv = basepos.len();
+    let _ = (cx, cy, hx, hy, zmin, lz);
+    let mut cloud: Vec<[f32; 3]> = Vec::new();
+    for (_, b, n) in flagged.iter().chain(extra.iter()) {
+        if *b >= maxv || b + n > maxv { continue; }
+        for v in *b..*b + n {
+            let p = basepos[v];
+            if p[0].is_finite() && p[1].is_finite() && p[2].is_finite() { cloud.push(p); }
+        }
+    }
+    let mut changed = [0u32; 4];
+    if cloud.len() < 16 { return changed; }
+    let dirs = sphere_dirs(160);
+    let mut h = vec![f32::NEG_INFINITY; dirs.len()];
+    for p in &cloud {
+        for (j, u) in dirs.iter().enumerate() {
+            let d = u[0] * p[0] + u[1] * p[1] + u[2] * p[2];
+            if d > h[j] { h[j] = d; }
+        }
+    }
+    for v in 0..maxv {
+        if vwt[v] <= 1e-4 { continue; }
+        let g = vgrp[v] as usize;
+        if g >= 4 { continue; }
+        let p = basepos[v];
+        if !p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite() { continue; }
+        let d = vdir[v];
+        let dl = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        if !dl.is_finite() || dl < 1e-5 { continue; }
+        let d = [d[0] / dl, d[1] / dl, d[2] / dl];
+        let (nh, depth) = envelope_normal(&dirs, &h, p);
+        if !nh[0].is_finite() || !nh[1].is_finite() || !nh[2].is_finite() { continue; }
+        let wd = 1.0 - smoothstep(0.20, 0.38, depth);
+        let dot = nh[0] * d[0] + nh[1] * d[1] + nh[2] * d[2];
+        let mut wh = 0.0f32;
+        let mut hdir = nh;
+        match g {
+            0 => { // roof: only tilt when the envelope still faces mostly up
+                wh = wd * smoothstep(0.55, 0.90, dot);
+            }
+            1 => { // bonnet / boot / tailgate: follow the local outer normal (up, sloped or rear-facing)
+                if nh[2] >= -0.25 { wh = wd; }
+            }
+            2 => { // doors / wings: keep the motion sideways (horizontal projection of the outer normal)
+                let hl = (nh[0] * nh[0] + nh[1] * nh[1]).sqrt();
+                if hl > 0.5 && nh[0] * d[0] > 0.0 {
+                    hdir = [nh[0] / hl, nh[1] / hl, 0.0];
+                    wh = wd * smoothstep(0.55, 0.85, nh[0].abs());
+                }
+            }
+            _ => { // bumpers: follow the envelope only near the canonical front/rear axis
+                wh = wd * smoothstep(0.45, 0.80, dot);
+            }
+        }
+        if wh <= 1e-3 { continue; }
+        let m = [
+            d[0] * (1.0 - wh) + hdir[0] * wh,
+            d[1] * (1.0 - wh) + hdir[1] * wh,
+            d[2] * (1.0 - wh) + hdir[2] * wh,
+        ];
+        let ml = (m[0] * m[0] + m[1] * m[1] + m[2] * m[2]).sqrt();
+        if !ml.is_finite() || ml < 1e-5 { continue; }
+        let m = [m[0] / ml, m[1] / ml, m[2] / ml];
+        if m[0] * d[0] + m[1] * d[1] + m[2] * d[2] < 0.966 { changed[g] += 1; } // > ~15 deg
+        vdir[v] = m;
+    }
+    changed
 }
 
 fn fallback_dir(p: [f32; 3], g: usize, cx: f32, cy: f32, hx: f32, hy: f32) -> [f32; 3] {
@@ -1014,27 +1149,31 @@ fn compute_weights_ext(basepos: &[[f32; 3]], flagged: &[(usize, usize, usize)], 
             let mut bd = [0.0f32; 3];
             let mut bt = 0.0f32;
             let mut bg = 0u8;
-            // roof: the whole roof panel from the rear roof edge to the windscreen top, centre
-            // width, top shell only (slow heavy flex). The old window (ny -0.45..0.20, hz from
-            // 0.45) only caught the middle row of roof vertices on sedan-shaped cars and left the
-            // front and rear roof rows almost still; the narrower ny range and high hz gate cover
-            // the full roof on sedans, coupes and SUVs while skipping the side rails and glass.
-            let w_roof = smoothstep(-0.78, -0.60, ny) * (1.0 - smoothstep(0.16, 0.34, ny))
+            // Roof: top shell over the cabin (central longitudinal band), top shell only (slow heavy
+            // flex). The rear edge stops before the boot deck so a long fastback deck is not caught
+            // by the roof group; high hz gate covers the full roof while skipping side rails/glass.
+            let w_roof = smoothstep(-0.62, -0.46, ny) * (1.0 - smoothstep(0.16, 0.34, ny))
                 * (1.0 - smoothstep(0.60, 0.92, nx.abs())) * smoothstep(0.84, 0.94, hz);
             if w_roof > bw { bw = w_roof; bd = up_dir(p[0], -0.12); bt = GROUP_TARGET[0]; bg = 0; }
             // bonnet: front upper panel (medium)
             let w_bon = smoothstep(0.34, 0.48, ny) * (1.0 - smoothstep(0.90, 1.02, ny))
                 * (1.0 - smoothstep(0.55, 0.80, nx.abs())) * smoothstep(0.45, 0.65, hz);
             if w_bon > bw { bw = w_bon; bd = up_dir(p[0], -0.10); bt = GROUP_TARGET[1]; bg = 1; }
-            // boot: rear upper panel, edges at the rear glass and the trunk sill fixed (medium)
-            let w_boot = smoothstep(-1.05, -0.88, ny) * (1.0 - smoothstep(-0.62, -0.50, ny))
+            // boot: rear upper panel, from the trunk sill up to just below the roof ridge (the height
+            // limit is relative to the car, so a high fastback deck is included), edges at the rear
+            // glass / cabin and the sides fixed (medium).
+            let w_boot = smoothstep(-1.06, -0.975, ny) * (1.0 - smoothstep(-0.62, -0.46, ny))
                 * (1.0 - smoothstep(0.45, 0.62, nx.abs()))
-                * smoothstep(-0.18, 0.10, p[2]) * (1.0 - smoothstep(0.55, 0.72, p[2]));
+                * smoothstep(-0.10, 0.10, p[2]) * (1.0 - smoothstep(0.955, 1.0, hz));
             if w_boot > bw { bw = w_boot; bd = up_dir(p[0], -0.10); bt = GROUP_TARGET[1]; bg = 1; }
-            // sides: doors / wings / skirts, outer skin only (inner structure |x| ~ 0.35 hx stays)
+            // sides: doors / wings, outer skin only (inner structure |x| ~ 0.35 hx stays). The
+            // longitudinal window is relative to the car half-length (covers the whole door span,
+            // fades only at the far ends); the height profile pins the sill and the window frame /
+            // roof rail, so the door skin flexes around its flush rest pose instead of translating
+            // outward like an ajar door.
             let w_side = smoothstep(0.32, 0.75, nx.abs())
-                * (1.0 - smoothstep(1.20, 1.60, (p[1] - cy).abs()))
-                * smoothstep(0.0, 0.18, hz) * (1.0 - smoothstep(0.82, 1.0, hz));
+                * (1.0 - smoothstep(0.70, 0.86, ny.abs()))
+                * smoothstep(0.08, 0.26, hz) * (1.0 - smoothstep(0.72, 0.88, hz));
             if w_side > bw { bw = w_side; bd = [if nx >= 0.0 { 1.0 } else { -1.0 }, 0.0, 0.0]; bt = GROUP_TARGET[2]; bg = 2; }
             // bumpers: front / rear faces, mounting edge and corners fixed (fast)
             let fy_b = if ny > 0.60 { smoothstep(0.72, 0.95, ny) } else if ny < -0.60 { smoothstep(-0.72, -0.95, ny) } else { 0.0 };
@@ -1095,6 +1234,11 @@ fn compute_weights_ext(basepos: &[[f32; 3]], flagged: &[(usize, usize, usize)], 
         }
         st = group_stats(&vwt, &vgrp);
     }
+    // Geometry-aware pass: turn each vertex's direction towards the car's actual outward surface
+    // normal at that point (convex-envelope support normals blended with the region's canonical
+    // axis). Runs before gain/calibration so the per-car gain targets the final weights.
+    let geom_dev = geometry_refine(basepos, flagged, extra, cx, cy, hx, hy, zmin, lz, &mut vwt, &mut vdir, &mut vgrp);
+    st = group_stats(&vwt, &vgrp);
 
     let mut gain = [1.0f32; 4];
     for g in 0..4 {
@@ -1150,7 +1294,7 @@ fn compute_weights_ext(basepos: &[[f32; 3]], flagged: &[(usize, usize, usize)], 
     Some(WeightPlan {
         vwt, vdir, vtgt, vgrp, nz, active_parts, rigid_n, mismatch, nv,
         bbox: [cx - hx, cx + hx, cy - hy, cy + hy, zmin, zmax],
-        calib,
+        calib, geom_dev,
     })
 }
 
@@ -1451,10 +1595,30 @@ unsafe fn build_weights(st: &mut DentState, p140: usize, maxv: usize, flagged: &
             gs.push_str(&format!(" absent->{}", if c.reroute >= 0 { GROUP_NAMES[c.reroute as usize] } else { "none" }));
         }
     }
+    gs.push_str(&format!(" | geom dev>15 [{},{},{},{}]", plan.geom_dev[0], plan.geom_dev[1], plan.geom_dev[2], plan.geom_dev[3]));
+    let mut ps = String::new();
+    for &(idx, b, n) in st.flagged.iter().chain(st.extra.iter()) {
+        if b >= maxv || b + n > maxv { continue; }
+        let mut cnt = [0u32; 4];
+        let mut wmax = 0.0f32;
+        for v in b..b + n {
+            let w = st.vwt[v];
+            if w > 0.05 {
+                let g = st.vgrp[v] as usize;
+                if g < 4 { cnt[g] += 1; }
+            }
+            if w > wmax { wmax = w; }
+        }
+        if cnt.iter().all(|&c| c == 0) { continue; }
+        let fl = if parts != 0 && crate::probe::readable(parts + idx * 0x16, 2) {
+            std::ptr::read_unaligned((parts + idx * 0x16) as *const u16)
+        } else { 0 };
+        ps.push_str(&format!(" | p{idx}[fl={fl:#x} n={n} r{} b{} s{} u{} w={wmax:.2}]", cnt[0], cnt[1], cnt[2], cnt[3]));
+    }
     st.weights_ready = true;
     let rej = if reject.is_empty() { String::new() } else { format!(" bind_reject={reject}") };
-    crate::log(&format!("deform weights: parts {} glass {} rigid {} active {} nonzero {}/{} mismatch {} bbox x[{:.2},{:.2}] y[{:.2},{:.2}] z[{:.2},{:.2}] src={}{}{}{}",
-        flagged.len(), st.extra.len(), plan.rigid_n, plan.active_parts, plan.nz, plan.nv, plan.mismatch, x0, x1, y0, y1, z0, z1, src, gs, rej, bind_diag));
+    crate::log(&format!("deform weights: parts {} glass {} rigid {} active {} nonzero {}/{} mismatch {} bbox x[{:.2},{:.2}] y[{:.2},{:.2}] z[{:.2},{:.2}] src={}{}{}{}{}",
+        flagged.len(), st.extra.len(), plan.rigid_n, plan.active_parts, plan.nz, plan.nv, plan.mismatch, x0, x1, y0, y1, z0, z1, src, gs, ps, rej, bind_diag));
     true
 }
 
@@ -1637,6 +1801,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
             st.active = false; st.calib = [GroupCalib::default(); 4];
             st.moved_g = [0; 4]; st.max_g = [0.0; 4]; st.dead_t = [0.0; 4];
             st.ox = [0.0; 4]; st.ov = [0.0; 4]; st.beat_phase = 0.0; st.beat_pulse = 0.0; st.beat_prev = 0.0;
+            st.side_dc = 0.0;
             st.env_slow = 0.0; st.sub_slow = 0.0; st.kick_slow = 0.0;
             st.have_time = false; st.last_force = None; st.prev_max = 0.0;
             st.committed_nonzero = false; st.committed_touched = 0;
@@ -1698,6 +1863,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
         st.have_time = false;
         st.ox = [0.0; 4]; st.ov = [0.0; 4];
         st.beat_prev = beat;
+        st.side_dc = 0.0;
         st.env_slow = env; st.sub_slow = sub; st.kick_slow = kick;
         st.last_force = None;
     }
@@ -1766,6 +1932,13 @@ unsafe fn inject_target(container: usize, t0: Instant) {
     let kick_hp = (kick_g - st.kick_slow) * 1.8;
     let slow_drive = (env_g - st.env_slow) * 1.2;
     let mut drive = group_drive(sub_g, kick_g, click_g, punch_g, beat_g, sub_hp, kick_hp, slow_drive, buzz);
+    // Doors / wings (group 2) must flex around their flush rest pose: the analyzer envelopes are
+    // rectified (always positive), so the raw sustained drive would hold the side panels deflected
+    // outward for as long as the bass plays, which reads as doors stuck ajar. Remove the slow (DC)
+    // part of the side drive so the modal oscillator rings in and out with the beats.
+    if dt > 0.0002 {
+        drive[2] = side_drive_ac(drive[2], &mut st.side_dc, dt);
+    }
     // Per-car calibration: a group that this car does not have (no usable vertices) hands its
     // drive to a present neighbour so the bass still shows on the panels the car does have.
     apply_reroute(&mut drive, &st.calib);
@@ -1814,6 +1987,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
     let mut fade_v = 0u32;
     if quiet {
         st.ox = [0.0; 4]; st.ov = [0.0; 4];
+        st.side_dc = 0.0;
         st.env_slow = 0.0; st.sub_slow = 0.0; st.kick_slow = 0.0;
         st.active = false;
         sat = [0.0; 4];
@@ -2088,12 +2262,15 @@ unsafe fn inject_target(container: usize, t0: Instant) {
         let vq_ms = crate::probe::VQ_NS.swap(0, Ordering::Relaxed) / 1_000_000;
         let gs = [GSTRIP_N[0].swap(0, Ordering::Relaxed), GSTRIP_N[1].swap(0, Ordering::Relaxed),
             GSTRIP_N[2].swap(0, Ordering::Relaxed), GSTRIP_N[3].swap(0, Ordering::Relaxed)];
-        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} g_moved [{},{},{},{}] g_cm [{:.2},{:.2},{:.2},{:.2}] dirty {dirty_n} heal {} off_cm {:.2} dmg_cut {} dmg_fade {} groups {} static {} f4 {f4:#x} f8 {f8} calls {} forces {} p150 {p150:#x} inj_us {inj_us} str_us {str_us} strip_mis {} strip_mm {:.2} vq_ms {vq_ms} vq_n {vq_n} sstrip {} gs [{},{},{},{}] fgm {}",
+        let mut pm = [0u32; 3];
+        for &m in &st.part_mode { pm[(m as usize).min(2)] += 1; }
+        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} g_moved [{},{},{},{}] g_cm [{:.2},{:.2},{:.2},{:.2}] dirty {dirty_n} heal {} off_cm {:.2} dmg_cut {} dmg_fade {} groups {} static {} f4 {f4:#x} f8 {f8} calls {} forces {} p150 {p150:#x} inj_us {inj_us} str_us {str_us} strip_mis {} strip_mm {:.2} vq_ms {vq_ms} vq_n {vq_n} sstrip {} gs [{},{},{},{}] pm [{},{},{}] fgm {}",
             st.ox[0], st.ox[1], st.ox[2], st.ox[3], sat[0], sat[1], sat[2], sat[3], max_a * 100.0,
             st.moved_g[0], st.moved_g[1], st.moved_g[2], st.moved_g[3],
             st.max_g[0] * 100.0, st.max_g[1] * 100.0, st.max_g[2] * 100.0, st.max_g[3] * 100.0,
             heal_n, max_off * 100.0, st.cut_v, st.fade_v, st.groups, st.static_parts, st.calls, st.forces,
-            st.strip_mismatch, st.strip_err_mm, st.sstrip_n, gs[0], gs[1], gs[2], gs[3], if fg_on { 1 } else { 0 });
+            st.strip_mismatch, st.strip_err_mm, st.sstrip_n, gs[0], gs[1], gs[2], gs[3],
+            pm[0], pm[1], pm[2], if fg_on { 1 } else { 0 });
         if st.last_msg != msg {
             st.last_log = Instant::now();
             st.last_msg = msg.clone();
@@ -3203,6 +3380,160 @@ mod tests {
         assert!(plan.vwt[base] > 0.5, "glass roof weight {}", plan.vwt[base]);
         assert_eq!(plan.vgrp[base], 0);
         assert_eq!(plan.calib[0].peak_w, 1.0);
+    }
+
+    /// Fastback-like synthetic car: low roof over the cabin, high rear deck close to roof height,
+    /// long side door cages (two copies each side) and front/rear bumpers.
+    fn fastback_car() -> (Vec<[f32; 3]>, Vec<(usize, usize, usize)>) {
+        let mut pos = Vec::new();
+        let mut parts = Vec::new();
+        let mut shell = Vec::new();
+        for x in [-0.32f32, 0.0, 0.32] {
+            for y in [-0.6, -0.1, 0.4] { shell.push([x, y, 1.10]); }        // roof
+            for y in [0.9, 1.5, 2.15] { shell.push([x, y, 0.62]); }         // bonnet
+            for y in [-2.2, -1.85, -1.45] { shell.push([x, y, 0.95]); }     // high fastback deck
+        }
+        for side in [-1.0f32, 1.0] {
+            for y in [-0.7, -0.05, 0.6, 1.3] {
+                for z in [-0.25, 0.3, 0.8] { shell.push([side, y, z]); }
+            }
+        }
+        add_part(&mut pos, &mut parts, 0, shell);
+        for (k, side) in [(1usize, -1.0f32), (2, 1.0)] {
+            let mut pts = Vec::new();
+            for y in [-0.7, -0.05, 0.6, 1.3] { for z in [-0.25, 0.3, 0.8] { pts.push([side, y, z]); } }
+            add_part(&mut pos, &mut parts, k, pts.clone());
+            add_part(&mut pos, &mut parts, k + 2, pts);
+        }
+        for (k, sy) in [(5usize, 1.0f32), (6, -1.0)] {
+            let mut pts = Vec::new();
+            for x in [-0.8, -0.3, 0.3, 0.8] { for z in [-0.2, 0.0] { pts.push([x, sy * 2.42, z]); } }
+            add_part(&mut pos, &mut parts, k, pts);
+        }
+        (pos, parts)
+    }
+
+    #[test]
+    fn envelope_normal_points_outward_and_reports_depth() {
+        let mut cloud = Vec::new();
+        for x in [-1.0f32, 1.0] { for y in [-2.0f32, 2.0] { for z in [-1.0f32, 1.0] { cloud.push([x, y, z]); } } }
+        let dirs = sphere_dirs(160);
+        assert_eq!(dirs.len(), 160);
+        for u in &dirs {
+            let l = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt();
+            assert!((l - 1.0).abs() < 1e-4, "unit dir {u:?}");
+        }
+        let h: Vec<f32> = dirs.iter().map(|u| cloud.iter().map(|p| u[0] * p[0] + u[1] * p[1] + u[2] * p[2]).fold(f32::NEG_INFINITY, f32::max)).collect();
+        let (n_top, d_top) = envelope_normal(&dirs, &h, [0.0, 0.0, 1.0]);
+        assert!(n_top[2] > 0.9 && d_top < 0.2, "top n {n_top:?} d {d_top}");
+        let (n_rear, d_rear) = envelope_normal(&dirs, &h, [0.0, -2.0, 0.0]);
+        assert!(n_rear[1] < -0.9 && d_rear < 0.2, "rear n {n_rear:?} d {d_rear}");
+        let (_n_in, d_in) = envelope_normal(&dirs, &h, [0.0, 0.0, 0.0]);
+        assert!(d_in > 0.7, "centre depth {d_in}");
+    }
+
+    #[test]
+    fn geometry_refine_follows_sloped_tail_and_keeps_deep_points() {
+        // Wedge hull with a steeply sloped tail (dz/dy ~ 0.68): its outward normal is strongly tilted
+        // back, so the bonnet/boot direction must turn from straight up towards that normal.
+        let mut pos = Vec::new();
+        let mut parts = Vec::new();
+        let mut shell = Vec::new();
+        for x in [-1.0f32, 1.0] {
+            for &(y, z) in &[(-2.2, -0.4), (-2.2, 0.05), (-0.8, 1.0), (0.5, 1.0), (2.0, 0.3), (2.0, -0.4)] {
+                shell.push([x, y, z]);
+            }
+        }
+        for y in [-2.2, -0.8, 0.5, 2.0] { for x in [-0.5, 0.0, 0.5] { shell.push([x, y, -0.4]); } }
+        add_part(&mut pos, &mut parts, 0, shell);
+        let slope = [[-0.4, -1.5, 0.525], [0.4, -1.5, 0.525], [-0.4, -1.1, 0.80], [0.4, -1.1, 0.80]];
+        add_part(&mut pos, &mut parts, 1, slope.to_vec());
+        let slope_base = pos.len() - 4;
+        // Deep interior point (not part of the hull cloud): must keep the canonical up direction.
+        pos.push([0.0, 0.0, 0.2]);
+        let deep = pos.len() - 1;
+        let maxv = pos.len();
+        let mut vwt = vec![0.0f32; maxv];
+        let mut vdir = vec![[0.0, 0.0, 1.0]; maxv];
+        let mut vgrp = vec![1u8; maxv];
+        for v in 0..maxv { vwt[v] = 1.0; vdir[v] = up_dir(pos[v][0], -0.1); vgrp[v] = 1; }
+        let dev = geometry_refine(&pos, &parts, &[], 0.0, 0.0, 1.0, 2.2, -0.4, 1.4, &mut vwt, &mut vdir, &mut vgrp);
+        assert!(dev[1] >= 3, "sloped tail vertices turned: {}", dev[1]);
+        for v in slope_base..slope_base + 4 {
+            let d = vdir[v];
+            assert!(d[1] < -0.3 && d[2] > 0.65, "tail dir {d:?} at {:?}", pos[v]);
+            let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            assert!((l - 1.0).abs() < 1e-4);
+        }
+        let dd = vdir[deep];
+        assert!(dd[2] > 0.95 && dd[1].abs() < 0.2, "deep interior must stay canonical: {dd:?}");
+    }
+
+    #[test]
+    fn fastback_deck_and_side_windows_cover_doors() {
+        let (pos, parts) = fastback_car();
+        let plan = compute_weights(&pos, &parts).expect("plan");
+        assert_eq!(plan.mismatch, 0);
+        let mut deck_n = 0;
+        let mut side_mid = 0;
+        let mut side_front = 0;
+        let mut side_bottom_w = 0.0f32;
+        for (v, p) in pos.iter().enumerate() {
+            // High fastback deck: z ~ 0.95, y in the rear -> boot group (1) with real weight.
+            if p[2] > 0.9 && p[1] < -1.3 && p[1] > -2.3 && p[0].abs() < 0.6 {
+                assert_eq!(plan.vgrp[v], 1, "deck vertex {:?} group {} w {}", p, plan.vgrp[v], plan.vwt[v]);
+                assert!(plan.vwt[v] > 0.3, "deck weight {} at {:?}", plan.vwt[v], p);
+                let dd = plan.vdir[v];
+                let dl = (dd[0] * dd[0] + dd[1] * dd[1] + dd[2] * dd[2]).sqrt();
+                assert!((dl - 1.0).abs() < 1e-4 && dd[2] > 0.5, "deck direction {:?}", dd);
+                deck_n += 1;
+            }
+            // Door outer skin: mid-height row, both rear and front columns, must deform sideways.
+            if p[0].abs() > 0.9 && (p[2] - 0.3).abs() < 0.05 {
+                assert_eq!(plan.vgrp[v], 2, "side group at {:?}: grp {} w {} dir {:?}", p, plan.vgrp[v], plan.vwt[v], plan.vdir[v]);
+                assert!(plan.vwt[v] > 0.5, "side weight {} at {:?}", plan.vwt[v], p);
+                assert!(plan.vdir[v][0].abs() > 0.85 && plan.vdir[v][2].abs() < 0.2, "side dir {:?}", plan.vdir[v]);
+                if p[1] < 0.0 { side_mid += 1; }
+                if p[1] > 1.0 { side_front += 1; }
+            }
+            // Sill row stays practically fixed (edge pinned, no "ajar door" translation).
+            if p[0].abs() > 0.9 && p[2] < -0.2 {
+                side_bottom_w = side_bottom_w.max(plan.vwt[v]);
+            }
+        }
+        assert!(deck_n >= 3, "fastback deck vertices weighted as boot: {deck_n}");
+        assert!(side_mid >= 3 && side_front >= 3, "door columns weighted: mid {side_mid} front {side_front}");
+        assert!(side_bottom_w < 0.12, "sill weight {side_bottom_w}");
+        // Duplicate copies of the same position (shell + both side cages) get identical results.
+        for a in 0..pos.len() {
+            if plan.vwt[a] <= 1e-4 { continue; }
+            for b in a + 1..pos.len() {
+                let d = (pos[a][0] - pos[b][0]).abs() + (pos[a][1] - pos[b][1]).abs() + (pos[a][2] - pos[b][2]).abs();
+                if d < 1e-5 {
+                    assert!((plan.vwt[a] - plan.vwt[b]).abs() < 1e-5, "dup weight {a}/{b}");
+                    assert_eq!(plan.vgrp[a], plan.vgrp[b], "dup group {a}/{b}");
+                    let ddir = (plan.vdir[a][0] - plan.vdir[b][0]).abs() + (plan.vdir[a][1] - plan.vdir[b][1]).abs() + (plan.vdir[a][2] - plan.vdir[b][2]).abs();
+                    assert!(ddir < 1e-4, "dup dir {a}/{b}: {:?} vs {:?}", plan.vdir[a], plan.vdir[b]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn side_drive_removes_dc_and_passes_onsets() {
+        let dt = 1.0 / 60.0;
+        let mut dc = 0.0f32;
+        // Constant sustained drive: the AC output must settle near zero (no held "ajar" offset).
+        for _ in 0..180 { let _ = side_drive_ac(0.8, &mut dc, dt); }
+        let steady = side_drive_ac(0.8, &mut dc, dt);
+        assert!(steady.abs() < 0.03, "steady ac {steady}");
+        // An onset on top of the sustain passes through as a positive pulse.
+        let onset = side_drive_ac(1.0, &mut dc, dt);
+        assert!(onset > 0.12, "onset ac {onset}");
+        // And when the level drops, the output swings negative (door moves back in).
+        let mut low = 0.0f32;
+        for _ in 0..20 { low = side_drive_ac(0.2, &mut dc, dt); }
+        assert!(low < -0.05, "release ac {low}");
     }
 
     #[test]
