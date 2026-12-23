@@ -59,7 +59,7 @@ static PENDING: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::new(Vec::
 static PROCS_WANTED: AtomicBool = AtomicBool::new(false);
 
 const NAME: &[u8] = b"vi_ultimate_radio";
-const VERSION: &[u8] = b"1.1.4";
+const VERSION: &[u8] = b"1.1.5";
 const AUTHOR: &[u8] = b"vzlslvt";
 const EVT_CMD: &[u8] = b"viradio:cmd";
 
@@ -361,7 +361,7 @@ pub fn state_json(title: &str, artist: &str, status: &str) -> String {
     sources.push(']');
     let mode = crate::source::requested_mode();
     format!(
-        "{{\"author\":\"vzlslvt\",\"version\":\"1.1.4\",\"source\":\"{}\",\"label\":\"{}\",\"mode\":\"{}\",\"station\":\"{}\",\"title\":\"{}\",\"artist\":\"{}\",\"status\":\"{}\",\"hotkey\":\"{}\",\"pad\":\"{}\",\"autostart\":{},\"pause_on_start\":{},\"vol_car\":{},\"vol_portable\":{},\"in_car\":{},\"volume\":{},\"volume_bar\":{},\"wheel_help\":{},\"bass_shake\":{},\"bass_motion_blur\":{},\"bass_fg_fix\":{},\"frame_gen\":{},\"bass_shake_threshold\":{},\"bass_shake_strength\":{},\"bass_shake_buzz\":{},\"bass_susp_strength\":{},\"bass_boost_db\":{},\"lang\":\"{}\",\"sources\":{}}}",
+        "{{\"author\":\"vzlslvt\",\"version\":\"1.1.5\",\"source\":\"{}\",\"label\":\"{}\",\"mode\":\"{}\",\"station\":\"{}\",\"title\":\"{}\",\"artist\":\"{}\",\"status\":\"{}\",\"hotkey\":\"{}\",\"pad\":\"{}\",\"autostart\":{},\"pause_on_start\":{},\"vol_car\":{},\"vol_portable\":{},\"in_car\":{},\"volume\":{},\"volume_bar\":{},\"wheel_help\":{},\"bass_shake\":{},\"bass_motion_blur\":{},\"bass_fg_fix\":{},\"frame_gen\":{},\"bass_shake_threshold\":{},\"bass_shake_strength\":{},\"bass_shake_buzz\":{},\"bass_susp_strength\":{},\"bass_boost_db\":{},\"lang\":\"{}\",\"sources\":{}}}",
         cur.id,
         crate::source::json_escape(cur.label),
         crate::source::json_escape(&mode),

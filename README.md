@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/jecknaguib-pixel/VI_Ultimate_Radio/releases/latest"><img src="https://img.shields.io/github/v/release/jecknaguib-pixel/VI_Ultimate_Radio?style=for-the-badge&label=release&color=ff4fb0" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/version-1.1.4-ff4fb0?style=for-the-badge" alt="Version 1.1.4">
+  <img src="https://img.shields.io/badge/version-1.1.5-ff4fb0?style=for-the-badge" alt="Version 1.1.5">
   <img src="https://img.shields.io/badge/6%20%2F%20VI-1.0.2.1-ffb45e?style=for-the-badge" alt="6 / VI build 1.0.2.1">
   <img src="https://img.shields.io/badge/platform-Windows%20x64-27a9ff?style=for-the-badge" alt="Windows x64">
   <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-custom%20%C2%B7%20ask%20first-8b5cf6?style=for-the-badge" alt="VI Ultimate Radio License"></a>
@@ -25,6 +25,7 @@ Discord: **eazelin** — questions, bug reports and suggestions.
 - **One station on the radio wheel** for the selected player (desktop apps, browsers, local players); switching sources, next / previous track, autostart and a station volume for car and on foot.
 - **Bass effects for VI Ultimate Radio** in the player's car (or on foot near it): body panels flex with the bass, the car and camera shake, fast buzz rattles the panels, and a low-shelf bass boost adds weight. Native stations, NPC cars and world radios are never touched.
 - **Body deformation**: roof, bonnet, boot, doors, wings and bumpers flex in four response groups, return to shape when the bass stops, and an autofix remembers collision damage with its depth capped at 12 cm (small dents up to 3.5 cm stay; bass can never deepen a damaged panel or tear a part off).
+- **Frame generation friendly**: with DLSS-G, FSR FG or XeSS FG loaded, the shake and panel flex switch to a slower low-frequency profile tied to the base frame rate (safe for 2x-6x), and the car body bounces in the track's BPM; **F8 -> Bass -> Suspension, %** sets the body bounce strength (100% default, 0% off).
 - **F8 menu** (English / Русский): Menu, Settings, Bass, Controls, Help, Sources. The menu blocks game input while open; the radio wheel shows a volume bar and a short controls window for new players.
 - **Works with VISE**: one ASI + one Lua script, no game files modified.
 
@@ -42,7 +43,7 @@ Discord: **eazelin** — questions, bug reports and suggestions.
 | Body deform | On | Body panels flex with the bass | On: roof, bonnet, doors breathe; Off: body stays rigid |
 | Deform, % | 75% | How deep the panels flex | Higher: deeper, up to ~2.5 cm on the roof at 100%; Lower: subtler, 0% off |
 
-Response groups (peak at 100% deform / 100% strength): roof 25 mm (2 Hz), doors / wings 20 mm (6 Hz), bonnet / boot 15 mm (4 Hz), bumpers 10 mm (8 Hz). The panels follow the sustained bass level (long notes keep them deflected) and bounce on onsets; deformation reacts on the next game frame and pulses with the track's BPM. Collision damage is remembered as the panel's new shape with depth capped at 12 cm; rigidly moved parts (open doors, boot lid, bonnet) are skipped, and parts torn off by the game are left untouched.
+Response groups (peak at 100% deform / 100% strength): roof 25 mm (2 Hz), doors / wings 20 mm (6 Hz), bonnet / boot 15 mm (4 Hz), bumpers 10 mm (8 Hz). With frame generation active the modal frequencies follow the base frame rate at lower ratios so linear frame interpolation can follow them. The panels follow the sustained bass level (long notes keep them deflected) and bounce on onsets; deformation reacts on the next game frame and pulses with the track's BPM. Collision damage is remembered as the panel's new shape with depth capped at 12 cm; rigidly moved parts (open doors, boot lid, bonnet) are skipped, and parts torn off by the game are left untouched.
 
 ## Controls
 
@@ -72,7 +73,7 @@ A source picked in **F8** is saved to `source` and used on the next launches; de
 3. Copy `vi_ultimate_radio.luau` and `vi_ultimate_radio_font.png` (Cyrillic font for the Russian menu) to `scripts`.
 4. Launch the game through VISE.
 
-**Updating from 1.1.x:** replace `plugins/vi_ultimate_radio.asi` and `scripts/vi_ultimate_radio.luau`; no new config keys, settings and saved volumes are kept. From **1.0.0pr / 0.3.0**: also copy `scripts/vi_ultimate_radio_font.png`; new config keys default to on and old configs keep working.
+**Updating from 1.1.x:** replace `plugins/vi_ultimate_radio.asi` and `scripts/vi_ultimate_radio.luau`; no new files are needed. New config keys (`bass_fg_fix`, `bass_susp_strength`) default to on / 100% with an old config. Settings and saved volumes are kept. From **1.0.0pr / 0.3.0**: also copy `scripts/vi_ultimate_radio_font.png`; new config keys default to on and old configs keep working.
 
 ## Requirements
 
