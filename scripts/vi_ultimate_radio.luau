@@ -522,7 +522,7 @@ local TR: { [string]: { [string]: string } } = {
         title = "VI Ultimate Radio",
         tab_menu = "Menu", tab_settings = "Settings", tab_bass = "Bass", tab_controls = "Controls", tab_help = "Help", tab_sources = "Sources",
         ui_default = "Default", ui_higher = "Higher", ui_lower = "Lower", ui_on = "On", ui_off = "Off",
-        author = "Author", by = "by vzlslvt  -  1.1.2", config_file = "Config file", config_path = "plugins/vi_ultimate_radio.toml",
+        author = "Author", by = "by vzlslvt  -  1.1.3", config_file = "Config file", config_path = "plugins/vi_ultimate_radio.toml",
         not_selected = "not selected", not_running = "not running", auto_tag = "[auto]", car_tag = "[car]", foot_tag = "[on foot]",
         no_source = "no source", idle = "idle",
         menu_station = "Station", menu_source = "Source", menu_volume = "Volume", menu_now = "Now playing",
@@ -663,7 +663,7 @@ local TR: { [string]: { [string]: string } } = {
         hair_info_tip = "Tip", hair_info_tip_v = "Long or wavy hair, no hat.",
         hair_info_how = "Status", hair_info_how_v = "Experimental, off by default.",
         help_hdr_about = "About",
-        help_about = "VI Ultimate Radio", help_about_b = "by vzlslvt, v1.1.2. One station for any player on this PC.",
+        help_about = "VI Ultimate Radio", help_about_b = "by vzlslvt, v1.1.3. One station for any player on this PC.",
         help_hdr_sources = "Sources",
         help_browsers = "Browsers", help_browsers_b = "Browser playing SoundCloud, YouTube Music or VK.",
         help_local = "Local", help_local_b = "MP3/FLAC players with Windows media keys: WMP, AIMP, VLC...",
@@ -689,7 +689,7 @@ local TR: { [string]: { [string]: string } } = {
         title = "VI Ultimate Radio",
         tab_menu = "Меню", tab_settings = "Настройки", tab_bass = "Бас", tab_controls = "Управление", tab_help = "Справка", tab_sources = "Источники",
         ui_default = "По умолчанию", ui_higher = "Больше", ui_lower = "Меньше", ui_on = "Вкл", ui_off = "Выкл",
-        author = "Автор", by = "от vzlslvt  -  1.1.2", config_file = "Файл конфигурации", config_path = "plugins/vi_ultimate_radio.toml",
+        author = "Автор", by = "от vzlslvt  -  1.1.3", config_file = "Файл конфигурации", config_path = "plugins/vi_ultimate_radio.toml",
         not_selected = "не выбран", not_running = "не запущено", auto_tag = "[авто]", car_tag = "[в машине]", foot_tag = "[пешком]",
         no_source = "нет источника", idle = "ожидание",
         menu_station = "Станция", menu_source = "Источник", menu_volume = "Громкость", menu_now = "Сейчас играет",
@@ -830,7 +830,7 @@ local TR: { [string]: { [string]: string } } = {
         hair_info_tip = "Совет", hair_info_tip_v = "Длинные или волнистые волосы, без шапки.",
         hair_info_how = "Статус", hair_info_how_v = "Эксперимент, выключен по умолчанию.",
         help_hdr_about = "О моде",
-        help_about = "О моде", help_about_b = "VI Ultimate Radio от vzlslvt, 1.1.2. Одна станция для любого плеера на ПК.",
+        help_about = "О моде", help_about_b = "VI Ultimate Radio от vzlslvt, 1.1.3. Одна станция для любого плеера на ПК.",
         help_hdr_sources = "Источники",
         help_browsers = "Браузеры", help_browsers_b = "Браузер, где играет SoundCloud, YouTube Music или VK.",
         help_local = "Плееры", help_local_b = "Плееры MP3/FLAC с кнопками Windows: WMP, AIMP, VLC...",
@@ -2000,8 +2000,9 @@ deform_reset = function()
     deform_ctl.active = false
     deform_ctl.veh = nil
     deform_ctl.last_env = 0.0
-    deform_ctl.wake_n = 0
     deform_ctl.invalid_since = nil
+    -- the next activation re-sends the tiny wake event so a reused vehicle handle still gets its container
+    deform_ctl.woke_veh = nil
 end
 
 local function deform_init_wake(veh: any)
@@ -2015,8 +2016,10 @@ local function update_deform(dt: number)
         return
     end
     local veh = bass_shake.veh
+    -- Deformation follows the station while the player is in the car or near it on foot (drive is
+    -- scaled by `near`, which fades with distance); a missing vehicle handle releases it (debounced
+    -- so a transient miss during a vehicle switch does not release and re-arm the hook).
     if not deform_valid_veh(veh) then
-        -- Debounce: a single transient handle-check miss must not release and re-arm the hook.
         if deform_ctl.invalid_since == nil then deform_ctl.invalid_since = hair_ctl.clock end
         if hair_ctl.clock - deform_ctl.invalid_since >= 0.5 then
             if deform_ctl.active or deform_ctl.veh ~= nil then deform_reset() end
@@ -2032,7 +2035,6 @@ local function update_deform(dt: number)
         deform_ctl.last_send = -10
         deform_ctl.dbg_t = -10
         deform_ctl.last_env = 0.0
-        deform_ctl.wake_n = 0
     end
     local near = bass_shake.near or 0.0
     local sub = math.clamp((bass_shake.sub or 0) * near, 0.0, 1.0)
@@ -2069,7 +2071,7 @@ local function update_deform(dt: number)
     end
     if type(vise.log) == "function" and hair_ctl.clock - deform_ctl.dbg_t >= 2.0 then
         deform_ctl.dbg_t = hair_ctl.clock
-        vise.log(string.format("deform dbg: active=%s drive=%.2f env=%.2f wake=%d", tostring(deform_ctl.active), drive, deform_ctl.last_env or 0.0, deform_ctl.wake_n or 0))
+        vise.log(string.format("deform dbg: active=%s drive=%.2f env=%.2f", tostring(deform_ctl.active), drive, deform_ctl.last_env or 0.0))
     end
 end
 

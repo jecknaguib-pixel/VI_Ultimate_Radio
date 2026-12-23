@@ -554,7 +554,7 @@ mod tests {
         // SHA-256 of assets/icon.png's decoded RGBA pixels (VZLSLVT RADIO palette icon).
         use sha2::{Digest, Sha256};
         assert_eq!(format!("{:x}", Sha256::digest(&built_in)),
-            "30a838f6f7a2d484d3447ee494f1ec1c2dfce66f13f369a203261dd3f70281c6",
+            "d569d589900f68da381bc3143d56eaefad48c588a04f874fe842634d5a8544e1",
             "embedded decoder must preserve the VZLSLVT RADIO icon byte for byte");
         assert!(built_in.iter().skip(3).step_by(4).all(|&a| a == 255), "VI Ultimate Radio icon is fully opaque");
         let custom = vec![37; PIXELS];

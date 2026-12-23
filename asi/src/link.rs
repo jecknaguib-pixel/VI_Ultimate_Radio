@@ -482,6 +482,8 @@ impl Link {
         }
         let fresh = self.bass_fresh_at.is_some_and(|t| t.elapsed() < Duration::from_millis(120));
         let car_ours = crate::cargain::car_clone_active();
+        // The station keeps playing around the car on foot too: the shake/deformation stream stays
+        // alive near the car and fades with distance through `near` in Lua.
         let active = crate::bass::shake_enabled() && car_ours && fresh;
         let amount = if active {
             crate::bass::shake_amount(bass.level, crate::bass::shake_threshold(), crate::bass::shake_strength())
