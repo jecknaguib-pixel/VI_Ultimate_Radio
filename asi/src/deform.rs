@@ -617,6 +617,14 @@ struct DentState {
     prev_max: f32,
     committed_nonzero: bool,
     committed_touched: usize,
+    /// Cached render-instance pointers of the target fragment (nodes with an instance at
+    /// [node+0x128]); validated once per layout/activation with VirtualQuery (which costs ~5 ms in
+    /// this process, so never per frame) and then only written directly each frame (+0x90 = 1).
+    inst_ptrs: Vec<usize>,
+    inst_nodes: usize,
+    inst_scanned: bool,
+    inst_ok: bool,
+    inst_scan_t: f64,
     /// Frame handoff between inject (0x52A5E00+0x1B4) and the next frame entry strip, both on the game thread.
     pending: bool,
     frame_wrote_f4: bool,
@@ -648,6 +656,7 @@ static DENT: LazyLock<Mutex<DentState>> = LazyLock::new(|| Mutex::new(DentState 
     side_dc: 0.0, env_slow: 0.0, sub_slow: 0.0, kick_slow: 0.0, have_time: false, last_call: Instant::now(),
     active: false, dumped: false, last_force: None, calls: 0, forces: 0,
     prev_max: 0.0, committed_nonzero: false, committed_touched: 0,
+    inst_ptrs: Vec::new(), inst_nodes: 0, inst_scanned: false, inst_ok: false, inst_scan_t: -10.0,
     pending: false, frame_wrote_f4: false, frame_pass: false, frame_quiet: false,
     last_log: Instant::now() - Duration::from_secs(99), last_msg: String::new(),
     cut_v: 0, fade_v: 0, strip_mismatch: 0, strip_err_mm: 0.0, inj_ns: 0, strip_ns: 0, frame_n: 0, sstrip_n: 0,
@@ -1620,7 +1629,7 @@ unsafe fn build_weights(st: &mut DentState, p140: usize, maxv: usize, flagged: &
             for off in (0..0x200).step_by(8) {
                 let v = rq(ro + off);
                 if v == 0 { continue; }
-                let tag = if v > 0x10000 && crate::probe::readable(v, 8) { "*" } else { "" };
+                let tag = if v > 0x10000 { "*" } else { "" };
                 rs.push_str(&format!(" +{off:x}={v:#x}{tag}"));
             }
         } else {
@@ -1632,7 +1641,7 @@ unsafe fn build_weights(st: &mut DentState, p140: usize, maxv: usize, flagged: &
             for off in (0..0xC0).step_by(8) {
                 let v = rq(mesh + off);
                 if v == 0 { continue; }
-                let tag = if v > 0x10000 && crate::probe::readable(v, 8) { "*" } else { "" };
+                let tag = if v > 0x10000 { "*" } else { "" };
                 ms.push_str(&format!(" +{off:x}={v:#x}{tag}"));
             }
         }
@@ -1685,9 +1694,7 @@ unsafe fn build_weights(st: &mut DentState, p140: usize, maxv: usize, flagged: &
             if w > wmax { wmax = w; }
         }
         if cnt.iter().all(|&c| c == 0) { continue; }
-        let fl = if parts != 0 && crate::probe::readable(parts + idx * 0x16, 2) {
-            std::ptr::read_unaligned((parts + idx * 0x16) as *const u16)
-        } else { 0 };
+        let fl = if parts != 0 { std::ptr::read_unaligned((parts + idx * 0x16) as *const u16) } else { 0 };
         ps.push_str(&format!(" | p{idx}[fl={fl:#x} n={n} r{} b{} s{} u{} w={wmax:.2}]", cnt[0], cnt[1], cnt[2], cnt[3]));
     }
     // Diagnostics: mesh+0x20 per-part entries (stride 0x30: flags u16, record index u16 at +2, base
@@ -1705,7 +1712,7 @@ unsafe fn build_weights(st: &mut DentState, p140: usize, maxv: usize, flagged: &
                 let bas = std::ptr::read_unaligned((e + 6) as *const u16);
                 st.mf_flags.push(fl); st.mf_rec.push(rec); st.mf_base.push(bas);
                 if fl != 0 {
-                    let stb = if st.states_ptr != 0 && i < 256 && crate::probe::readable(st.states_ptr + i, 1) { rb(st.states_ptr + i) } else { 0xFF };
+                    let stb = if st.states_ptr != 0 && i < st.nparts { rb(st.states_ptr + i) } else { 0xFF };
                     m20s.push_str(&format!(" p{i}[fl=0x{fl:x} rec={rec} base={bas} st={stb:#x}]"));
                 }
             }
@@ -1785,29 +1792,42 @@ fn is_restore(container: usize) -> bool {
 /// and set the instance's "needs refresh" byte (+0x90) so the game's 0x48F230 loop (which runs right
 /// after the container update) calls 0x2699360 for it; our render-sync hook then feeds it our
 /// visual vertices. Purely a request flag the game itself uses; safe if anything is unreadable.
-unsafe fn mark_render_instances(container: usize) {
-    let owner = rq(container + 0x250);
-    if owner == 0 || !crate::probe::readable(owner + 0x170, 8) { return; }
-    let frag = rq(owner + 0x170);
-    if frag == 0 || !crate::probe::readable(frag + 0x490, 8) { return; }
-    INST_FRAG.store(frag as u64, Ordering::Relaxed);
-    let mut node = rq(frag + 0x488);
-    let (mut n, mut ni, mut nm) = (0u64, 0u64, 0u64);
-    while node != 0 && n < 64 && crate::probe::readable(node + 0x480, 8) {
-        let inst = if crate::probe::readable(node + 0x128, 8) { rq(node + 0x128) } else { 0 };
-        if inst != 0 && crate::probe::readable(inst + 0x90, 1) {
-            ni += 1;
-            if rb(inst + 0x90) != 1 {
-                std::ptr::write_volatile((inst + 0x90) as *mut u8, 1);
-                nm += 1;
+unsafe fn mark_render_instances(st: &mut DentState, container: usize) {
+    // VirtualQuery costs ~5 ms in this process: resolve the fragment/node chain only once per car
+    // layout (or activation), never per frame. A structurally valid scan with zero instances is
+    // cached too (no retry spam); only a failed scan is retried, at most every 3 s.
+    let now = crate::beat::now_s();
+    if !st.inst_scanned || (!st.inst_ok && now - st.inst_scan_t > 3.0) {
+        st.inst_scan_t = now;
+        st.inst_scanned = true;
+        st.inst_ok = false;
+        st.inst_ptrs.clear();
+        st.inst_nodes = 0;
+        let owner = rq(container + 0x250);
+        if owner != 0 && crate::probe::readable(owner + 0x170, 8) {
+            let frag = rq(owner + 0x170);
+            INST_FRAG.store(frag as u64, Ordering::Relaxed);
+            if frag != 0 && crate::probe::readable(frag + 0x490, 8) {
+                st.inst_ok = true;
+                let mut node = rq(frag + 0x488);
+                while node != 0 && st.inst_nodes < 64 && crate::probe::readable(node + 0x480, 8) {
+                    let inst = if crate::probe::readable(node + 0x128, 8) { rq(node + 0x128) } else { 0 };
+                    if inst != 0 && crate::probe::readable(inst + 0x90, 1) { st.inst_ptrs.push(inst); }
+                    st.inst_nodes += 1;
+                    if !crate::probe::readable(node + 0x478, 8) { break; }
+                    node = rq(node + 0x478);
+                }
             }
         }
-        n += 1;
-        node = rq(node + 0x478);
+        INST_N.store(st.inst_nodes as u64, Ordering::Relaxed);
+        INST_INST.store(st.inst_ptrs.len() as u64, Ordering::Relaxed);
     }
-    INST_N.store(n, Ordering::Relaxed);
-    INST_INST.store(ni, Ordering::Relaxed);
-    INST_MARK.fetch_add(nm, Ordering::Relaxed);
+    for &inst in &st.inst_ptrs {
+        if rb(inst + 0x90) != 1 {
+            std::ptr::write_volatile((inst + 0x90) as *mut u8, 1);
+            INST_MARK.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 }
 
 unsafe fn inject_target(container: usize, t0: Instant) {
@@ -1941,6 +1961,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
             st.flagged.clear();
             st.extra.clear(); st.glass_set = false;
             st.mf_flags.clear(); st.mf_rec.clear(); st.mf_base.clear(); st.prev_modes.clear();
+            st.inst_ptrs.clear(); st.inst_nodes = 0; st.inst_scanned = false; st.inst_ok = false;
         } else {
             // same car, layout changed (part flags/counts/pointer): rebuild weights, keep the oscillator
             // phase so the panels do not jump.
@@ -1959,6 +1980,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
             st.flagged.clear();
             st.extra.clear(); st.glass_set = false;
             st.mf_flags.clear(); st.mf_rec.clear(); st.mf_base.clear(); st.prev_modes.clear();
+            st.inst_ptrs.clear(); st.inst_nodes = 0; st.inst_scanned = false; st.inst_ok = false;
             if st.has_bind && st.bind_pos.len() != maxv { st.has_bind = false; st.bind_pos.clear(); st.bind_mesh = 0; st.bind_cont = 0; }
         }
         st.flagged = st.scan.clone();
@@ -2467,7 +2489,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
     st.inj_ns += t0.elapsed().as_nanos() as u64;
     st.frame_n = st.frame_n.saturating_add(1);
     if any_env || st.active {
-        mark_render_instances(container);
+        mark_render_instances(st, container);
     }
     if st.last_log.elapsed() >= Duration::from_secs(1) {
         let n = st.frame_n.max(1) as u64;
@@ -2626,6 +2648,21 @@ unsafe fn finish_frame(container: usize) {
         st.glass_set = false;
     }
     if st.container != container { return; }
+    // Put the visual vertices back into the container's render copy (+0x150) after the game's copy
+    // loop (which has just overwritten +0x150 with the clean +0x140): the visible renderer reads
+    // +0x150, while the game's damage/pose logic only ever works on +0x140, which stays clean.
+    // This mirrors the old pipeline's p140->p150 copy without ever touching p140. When the effect
+    // stops, render_buf holds the clean p140 copy, so the same write restores the exact game shape.
+    if st.layout_ok && st.p150 != 0 && st.p150 == rq(container + OFF_CONT_VERT_DONE) && !st.touched.is_empty() {
+        let src_base = st.render_buf.as_ptr() as *const u8;
+        for &v in &st.touched {
+            if v < st.render_buf.len() {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(src_base.add(v * 0x10), (st.p150 + v * 0x10) as *mut u8, 0x10);
+                }
+            }
+        }
+    }
     // Our +0xF4 bit (if we set it) stays set through the rest of the update; clear_our_f4 takes it
     // back at the start of the next call.
     if st.flush_left == 0 && !st.active && st.frame_quiet && !any_envelope() && !st.repair_any {
