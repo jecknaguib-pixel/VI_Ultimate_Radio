@@ -45,6 +45,13 @@ use std::time::{Duration, Instant};
 
 const FN_C01_GET: usize = 0x04DB7A10;
 const FN_RESOLVE: usize = 0x04E25990;
+/// Engine function that lazily creates the deformation container for a fragment:
+/// `bool ensure(fragment, template_or_0, flags)` (image + 0x1A44350). It allocates the 0x2b0
+/// container (vtable image+0x6209280), fills it from the fragment's damage template, stores it at
+/// [fragment+0x118] and registers it in the global container list. The game calls it when a car is
+/// damaged; a car that never took damage (e.g. loaded from a clean save) may have no container at
+/// all, so the bass flex creates it once for the player's car.
+const FN_ENSURE_CONTAINER: usize = 0x1A44350;
 /// Per-vehicle deformation container update (0x52A5E00): applies collision damage, updates the
 /// transform records, calls 0x490AE0 (in-place transform of +0x140) and then runs the dirty-mask /
 /// vtable+0x18 / +0x140 -> +0x150 copy when [container+0xF4] != 0.
@@ -243,6 +250,36 @@ pub fn wake_part_id() -> i32 {
 /// True while a deformation target (container) is armed for the bass flex.
 pub fn is_armed() -> bool {
     STATE.lock().map(|st| st.active && st.container != 0).unwrap_or(false)
+}
+
+/// Best-effort chain walk + engine-side container creation for a vehicle whose container is still
+/// missing. Returns (container or 0, diagnostic text for the log). Never panics; every pointer is
+/// readability-checked before use.
+unsafe fn try_create_container(image: usize, c01: usize) -> (usize, String) {
+    if !crate::probe::readable(c01 + 8, 8) { return (0, "c01 unreadable".into()); }
+    let tagged = rq(c01 + 8);
+    let v = tagged & !0xF;
+    if v == 0 || !crate::probe::readable(v + OFF_C01_ECS, 4) { return (0, format!("tagged {tagged:#x} v {v:#x} unreadable")); }
+    let ecs = rd(v + OFF_C01_ECS);
+    if ecs == 0 { return (0, format!("tagged {tagged:#x} v {v:#x} ecs 0")); }
+    let resolve: unsafe extern "system" fn(u32) -> usize = std::mem::transmute(image + FN_RESOLVE);
+    let comp = resolve(ecs);
+    let x = if comp != 0 && crate::probe::readable(comp + 0x18, 8) { rq(comp + 0x18) } else { 0 };
+    let frag = if x != 0 && crate::probe::readable(x + 0x170, 8) { rq(x + 0x170) } else { 0 };
+    if frag == 0 || !crate::probe::readable(frag, 0x120) {
+        return (0, format!("ecs {ecs:#x} comp {comp:#x} x {x:#x} frag {frag:#x} (fragment unreadable)"));
+    }
+    let owner = rq(frag + 0x100);
+    let x1a0 = if owner != 0 && crate::probe::readable(owner + 0x1A0, 8) { rq(owner + 0x1A0) } else { 0 };
+    let ftype = if owner != 0 && crate::probe::readable(owner + 0x1A8, 8) { rq(owner + 0x1A8) } else { 0 };
+    let a0 = if ftype != 0 && crate::probe::readable(ftype + 0xA0, 8) { rq(ftype + 0xA0) } else { 0 };
+    let b9 = if ftype != 0 && crate::probe::readable(ftype + 0xB9, 1) { rb(ftype + 0xB9) } else { 0 };
+    let f: unsafe extern "system" fn(usize, usize, u32) -> u8 = std::mem::transmute(image + FN_ENSURE_CONTAINER);
+    let ok = f(frag, 0, 0);
+    let c = if crate::probe::readable(frag + 0x118, 8) { rq(frag + 0x118) } else { 0 };
+    let valid = c != 0 && crate::probe::readable(c + OFF_CONT_SCALE, 4);
+    let diag = format!("ecs {ecs:#x} comp {comp:#x} x {x:#x} frag {frag:#x} owner {owner:#x} x1a0 {x1a0:#x} ftype {ftype:#x} a0 {a0:#x} b9 {b9:#x} -> ok {ok} cont {c:#x} valid {valid}");
+    (if valid { c } else { 0 }, diag)
 }
 
 unsafe fn ecs_of_c01(c01: usize) -> u32 {
@@ -2767,6 +2804,9 @@ static LAST_OP_BITS: AtomicU64 = AtomicU64::new(0);
 /// Rate limit for expensive C01/container resolution (several VirtualQuery calls): at most once
 /// per second per vehicle while the container is unavailable.
 static RESOLVE_TRY: LazyLock<Mutex<(usize, Instant)>> = LazyLock::new(|| Mutex::new((0, Instant::now() - Duration::from_secs(99))));
+/// Engine-side container creation attempts for the current vehicle: (veh, attempts). A missing
+/// container is created directly with 0x1A44350 (attempts once per resolve tick, capped at 5).
+static CREATE_TRY: LazyLock<Mutex<(usize, u32)>> = LazyLock::new(|| Mutex::new((0, 0)));
 
 fn may_resolve(veh: usize, now: Instant) -> bool {
     let mut g = match RESOLVE_TRY.lock() { Ok(g) => g, Err(p) => p.into_inner() };
@@ -2837,7 +2877,24 @@ pub fn op_cmd(payload: &str) {
             Some(v) => v,
             None => { fail_log(&format!("deform op: C01 unresolved veh {veh:#x}")); return; }
         };
-        let container = unsafe { resolve_container(image, c01) }.unwrap_or(0);
+        let mut container = unsafe { resolve_container(image, c01) }.unwrap_or(0);
+        if container == 0 {
+            // The game has not created the deformation container for this car yet (it normally does
+            // it lazily on damage). Call the engine's own creation function for the fragment; if it
+            // refuses, the diagnostic line tells which condition failed (damage template/owner).
+            let attempt = match CREATE_TRY.lock() {
+                Ok(mut g) => {
+                    if g.0 != veh { *g = (veh, 0); }
+                    if g.1 < 5 { g.1 += 1; g.1 } else { 0 }
+                }
+                Err(_) => 0,
+            };
+            if attempt > 0 {
+                let (c, diag) = unsafe { try_create_container(image, c01) };
+                crate::log(&format!("deform op: container missing, create attempt #{attempt} veh {veh:#x}: {diag}"));
+                container = c;
+            }
+        }
         if let Ok(mut g) = CHAIN.lock() { *g = (veh, c01, container); }
         (c01, container)
     };

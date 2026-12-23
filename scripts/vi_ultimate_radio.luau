@@ -2229,13 +2229,9 @@ local function deform_wake_attempt(veh: any)
     if n == 0 and preferred ~= nil and preferred ~= 0 then
         sid = preferred
     else
-        if preferred ~= nil and preferred ~= 0 and preferred ~= last then
-            sid = preferred
-        else
-            for k = 0, #WAKE_PARTS - 1 do
-                local cand = deform_signed_id(WAKE_PARTS[((n + k) % #WAKE_PARTS) + 1])
-                if cand ~= last then sid = cand; break end
-            end
+        for k = 0, #WAKE_PARTS - 1 do
+            local cand = deform_signed_id(WAKE_PARTS[((n + k) % #WAKE_PARTS) + 1])
+            if cand ~= last then sid = cand; break end
         end
     end
     if sid == nil then sid = deform_signed_id(WAKE_PARTS[1]) end
