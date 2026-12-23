@@ -28,6 +28,7 @@ local state = {
     bass_shake_threshold = 20,
     bass_shake_strength = 85,
     bass_shake_buzz = 60,
+    bass_susp_strength = 100,
     bass_boost_db = 0,
     volume_bar = true,
     wheel_help = true,
@@ -631,6 +632,10 @@ local TR: { [string]: { [string]: string } } = {
         bass_str_d = "Shake strength. Default: 85%.",
         bass_str_up = "stronger shake (max 100%).",
         bass_str_down = "weaker; 0% turns it off.",
+        bass_susp = "Suspension, %",
+        bass_susp_d = "Beat-synced body pump. Default: 100%.",
+        bass_susp_up = "stronger body bounce.",
+        bass_susp_down = "weaker; 0% turns it off.",
         bass_buzz = "Fast buzz, %",
         bass_buzz_d = "Fast panel buzz. Default: 60%.",
         bass_buzz_up = "more frequent and stronger.",
@@ -712,7 +717,7 @@ local TR: { [string]: { [string]: string } } = {
         help_hair = "Hair", help_hair_b = "Experimental, off by default (hair_shake_root in TOML).",
         help_hdr_defaults = "Defaults",
         help_defaults = "Defaults",
-        help_defaults_b = "Bass: On, 20%, 85%, 60%, blur, 0 dB. Deform: On, 75%. Vol 100%. F8, LB+DPAD_UP.",
+        help_defaults_b = "Bass: On, 20%, 85%, susp 100%, 60%, blur, 0 dB. Deform: On, 75%. Vol 100%. F8, LB+DPAD_UP.",
     },
     ru = {
         title = "VI Ultimate Radio",
@@ -809,6 +814,10 @@ local TR: { [string]: { [string]: string } } = {
         bass_str_d = "Сила тряски (85%).",
         bass_str_up = "сильнее, до 100%.",
         bass_str_down = "слабее; 0% — выкл.",
+        bass_susp = "Подвеска, %",
+        bass_susp_d = "Раскачка кузова в темп (100%).",
+        bass_susp_up = "сильнее качает кузов.",
+        bass_susp_down = "слабее; 0% — выкл.",
         bass_buzz = "Дребезг, %",
         bass_buzz_d = "Дребезг (60%).",
         bass_buzz_up = "чаще и сильнее.",
@@ -890,7 +899,7 @@ local TR: { [string]: { [string]: string } } = {
         help_hair = "Волосы", help_hair_b = "Эксперимент, выключен по умолчанию (hair_shake_root в TOML).",
         help_hdr_defaults = "По умолчанию",
         help_defaults = "По умолчанию",
-        help_defaults_b = "Бас: Вкл, 20%, 85%, 60%, размытие, 0 дБ. Деформация: Вкл, 75%. Громкость 100%. F8, LB+DPAD_UP.",
+        help_defaults_b = "Бас: Вкл, 20%, 85%, подвеска 100%, 60%, размытие, 0 дБ. Деформация: Вкл, 75%. Громкость 100%. F8, LB+DPAD_UP.",
     },
 }
 
@@ -1084,6 +1093,11 @@ local function build_bass_rows(): { any }
     table.insert(rows, UI.slider(T("bass_str"), { min = 0, max = 100, step = 5, value = state.bass_shake_strength or 85, format = "%d",
         desc = tip_slider(T("bass_str_d"), "85%", T("bass_str_up"), T("bass_str_down")), id = "bass_str" }, on_row(function(v)
         send({ cmd = "set", key = "bass_shake_strength", value = tostring(math.floor(v)) })
+    end)))
+    table.insert(rows, UI.slider(T("bass_susp"), { min = 0, max = 100, step = 5, value = state.bass_susp_strength or 100, format = "%d",
+        desc = tip_slider(T("bass_susp_d"), "100%", T("bass_susp_up"), T("bass_susp_down")), id = "bass_susp" }, on_row(function(v)
+        state.bass_susp_strength = math.floor(v)
+        send({ cmd = "set", key = "bass_susp_strength", value = tostring(math.floor(v)) })
     end)))
     table.insert(rows, UI.slider(T("bass_buzz"), { min = 0, max = 100, step = 5, value = state.bass_shake_buzz or 60, format = "%d",
         desc = tip_slider(T("bass_buzz_d"), "60%", T("bass_buzz_up"), T("bass_buzz_down")), id = "bass_buzz" }, on_row(function(v)
@@ -1375,6 +1389,8 @@ local function apply_state(payload: any)
     if bs ~= nil then state.bass_shake_strength = math.floor(bs) end
     local bz = tonumber(payload.bass_shake_buzz)
     if bz ~= nil then state.bass_shake_buzz = math.floor(bz) end
+    local bsp = tonumber(payload.bass_susp_strength)
+    if bsp ~= nil then state.bass_susp_strength = math.floor(bsp) end
     local bb = tonumber(payload.bass_boost_db)
     if bb ~= nil then state.bass_boost_db = math.floor(bb) end
     if type(payload.in_car) == "boolean" then state.in_car = payload.in_car end
@@ -1918,8 +1934,10 @@ local function update_body_shake(dt: number)
         f_bounce = (bass_shake.bpm_smooth or 0) / 60.0
         wave = math.cos(TAU * bass_shake.bpm_phase)
     end
+    local susp_mul = math.clamp((state.bass_susp_strength or 100) / 100, 0.0, 1.0)
+    if susp_mul <= 0.0 then return end
     local accel = math.clamp(0.010 * (TAU * f_bounce) ^ 2, 0.35, 8.0)
-    local fz = accel * bass_shake.body_amp * bass_shake.near * wave
+    local fz = accel * bass_shake.body_amp * bass_shake.near * wave * susp_mul
     if math.abs(fz) > 0.0005 then
         -- Offset is exactly 0: no pitch/roll torque, the body only moves straight up and down.
         local ok_force = pcall(vise.native.call, "ENTITY::APPLY_FORCE_TO_ENTITY", "h,i32,v3,v3,i32,b,b,b,b,b->",

@@ -16,7 +16,7 @@
 
 One radio station in **6/VI** — **VZLSLVT RADIO** — for Yandex Music, Spotify, Apple Music, Deezer, Tidal, VK Music, Twitch, browsers, local players and custom players, all through one station on the radio wheel. Made by **vzlslvt**.
 
-> **Setup is done in the F8 menu** (gamepad: **LB + D-pad Up**). The mod needs tuning for your music taste: start with **Threshold**, **Strength**, **Fast buzz**, **Deform %** and **Bass boost** in **F8 → Bass** — every row has a short hint with its default. Language, volume, hints and sources are in **F8 → Settings / Sources**.
+> **Setup is done in the F8 menu** (gamepad: **LB + D-pad Up**). The mod needs tuning for your music taste: start with **Threshold**, **Strength**, **Suspension %**, **Fast buzz**, **Deform %** and **Bass boost** in **F8 → Bass** — every row has a short hint with its default. Language, volume, hints and sources are in **F8 → Settings / Sources**.
 
 Discord: **eazelin** — questions, bug reports and suggestions.
 
@@ -35,6 +35,7 @@ Discord: **eazelin** — questions, bug reports and suggestions.
 | Bass shake | On | Shake car body and camera from the station's bass | On: body and camera shake; Off: no shake |
 | Threshold, % | 20% | Bass drive where the effects start | Higher: only loud bass reacts (100% = off); Lower: even quiet bass reacts (0% = gate open) |
 | Strength, % | 85% | Shake strength at full bass | Higher: stronger (max 100%); Lower: weaker, 0% off |
+| Suspension, % | 100% | Beat-synced body bounce on the bass (vertical car pump) | Higher: stronger bounce (max 100%); Lower: calmer, 0% turns it off |
 | Fast buzz, % | 60% | Fast body/panel buzz, camera flutter and bumper rattle | Higher: more frequent and stronger; Lower: smoother, 0% off |
 | Motion blur | On | Game motion blur while the camera shakes | On: camera motion smears; Off: no motion blur |
 | Bass boost, dB | 0 dB | Low-shelf boost with a limiter | Higher: more low end, up to +12 dB; Lower: less, 0 dB off |
@@ -62,7 +63,7 @@ The volume bar appears with the radio wheel and fades out over 0.5 s after it cl
 - **Custom players:** add `custom_sources = "id|Label|exe.exe|smtc-fragment"` in `vi_ultimate_radio.toml` (separate several with `;`).
 - **Any running app:** **F8 → Sources → Any running app...** lists running programs with a window or sound — pick the one that is playing, even if the player is not in the list. Its sound goes through the station; play/pause/skip buttons work only when the app has a Windows media session.
 
-A source picked in **F8** is saved to `source` and used on the next launches; desktop apps and local players are auto-launched if needed (browsers and a picked process are never auto-launched). **Auto** uses `source_order` / `autostart_source`.
+A source picked in **F8** is saved to `source` and used on the next launches; desktop apps and local players are auto-launched if needed (browsers and a picked process are never auto-launched). **Auto** prefers the source you used last (or `autostart_source` / `source_order`) when it is running, and otherwise follows a playing session.
 
 ## Installation
 
@@ -123,6 +124,7 @@ bass_motion_blur = true         # keep full gameplay motion blur allowed while t
 bass_shake_threshold = 20       # 0-100: bass drive below this does not react (100 = off)
 bass_shake_strength = 85        # 0-100: shake strength
 bass_shake_buzz = 60            # 0-100: fast frame-rate-adaptive body/panel buzz (0 = off)
+bass_susp_strength = 100        # 0-100: beat-synced body suspension bounce (0 = off)
 bass_boost_db = 0.0             # low-shelf bass boost 0..12 dB with limiter
 lang = "en"                     # F8 menu language: en | ru
 album_art = false               # track cover instead of the station icon on the wheel
@@ -132,7 +134,7 @@ local_files_lufs = -14.0        # normalization target
 # custom_sources = "myplayer|My Player|myplayer.exe|myplayer"
 ```
 
-Body deformation (**Body deform** and **Deform, %**) is adjusted in **F8 → Bass** for the current session; the other bass keys above are saved to the config.
+Body deformation (**Body deform** and **Deform, %**) is adjusted in **F8 → Bass** for the current session; the other bass keys above, including **Suspension, %**, are saved to the config.
 
 ## Building
 

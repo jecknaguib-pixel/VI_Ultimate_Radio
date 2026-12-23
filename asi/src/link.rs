@@ -574,32 +574,53 @@ impl Link {
         if requested.eq_ignore_ascii_case("auto") {
             let order = crate::source::auto_order();
             let last = crate::source::last_used();
-            // 1) an actively playing registered session wins: the source used last goes first,
-            // then the configured source_order. This keeps auto on the source the user actually
-            // listens to (e.g. a browser) instead of jumping to the default one.
-            let mut candidates: Vec<&'static crate::source::SourceDef> = Vec::new();
-            if let Some(d) = last.as_deref().and_then(crate::source::find) { candidates.push(d); }
-            for d in &order {
-                if !candidates.iter().any(|x| x.id == d.id) { candidates.push(d); }
+            let pref = last.clone().unwrap_or_else(crate::source::preferred_source);
+            // 1) The preferred source for this user (last used, else autostart_source / source_order)
+            // is running or was just launched by autostart: stay on it even if another player has a
+            // session playing right now. A browser tab left playing at game start must not hijack
+            // the station; the preference is per user (`last_source` / `autostart_source`), not a
+            // fixed default, and auto still follows a playing session when the preferred source is
+            // not running.
+            if let Some(d) = crate::source::find(&pref) {
+                if crate::source::is_running(d.id) || crate::source::autostart_pending(d.id) {
+                    for playing_wanted in [true, false] {
+                        for i in 0..n {
+                            let s = sessions.GetAt(i)?;
+                            if !crate::source::session_matches(&s, d.id) { continue; }
+                            let playing = s.GetPlaybackInfo().ok().and_then(|p| p.PlaybackStatus().ok()).map(|st| st == Status::Playing).unwrap_or(false);
+                            if playing == playing_wanted { picked = Some(s); break; }
+                        }
+                        if picked.is_some() { break; }
+                    }
+                    crate::source::set_current(d.id);
+                    if picked.is_some() { crate::source::remember_used(d.id); }
+                }
             }
-            'pick_playing: for def in &candidates {
-                for i in 0..n {
-                    let s = sessions.GetAt(i)?;
-                    if !crate::source::session_matches(&s, def.id) { continue; }
-                    let playing = s.GetPlaybackInfo().ok().and_then(|p| p.PlaybackStatus().ok()).map(|st| st == Status::Playing).unwrap_or(false);
-                    if playing {
-                        crate::source::set_current(def.id);
-                        crate::source::remember_used(def.id);
-                        picked = Some(s);
-                        break 'pick_playing;
+            // 2) Preferred source is not running: an actively playing registered session wins (the
+            // source used last goes first, then the configured source_order).
+            if picked.is_none() && !crate::source::autostart_pending(&pref) {
+                let mut candidates: Vec<&'static crate::source::SourceDef> = Vec::new();
+                if let Some(d) = last.as_deref().and_then(crate::source::find) { candidates.push(d); }
+                for d in &order {
+                    if !candidates.iter().any(|x| x.id == d.id) { candidates.push(d); }
+                }
+                'pick_playing: for def in &candidates {
+                    for i in 0..n {
+                        let s = sessions.GetAt(i)?;
+                        if !crate::source::session_matches(&s, def.id) { continue; }
+                        let playing = s.GetPlaybackInfo().ok().and_then(|p| p.PlaybackStatus().ok()).map(|st| st == Status::Playing).unwrap_or(false);
+                        if playing {
+                            crate::source::set_current(def.id);
+                            crate::source::remember_used(def.id);
+                            picked = Some(s);
+                            break 'pick_playing;
+                        }
                     }
                 }
             }
-            // 2) no playing session: stay on the last used source (its paused session, or wait
-            // for it), else the configured / autostart source. Do not silently pick a paused
-            // session of another player.
+            // 3) No playing session: stay on the preferred source (its paused session, or wait for
+            // it). Do not silently pick a paused session of another player.
             if picked.is_none() {
-                let pref = last.unwrap_or_else(crate::source::preferred_source);
                 if let Some(d) = crate::source::find(&pref) {
                     for i in 0..n {
                         let s = sessions.GetAt(i)?;

@@ -2,7 +2,8 @@
 # Put this file next to vi_ultimate_radio.asi in VISE's plugins folder.
 
 # Which player the station controls:
-#   auto  - follow the active player (playing sessions win over paused ones)
+#   auto  - follow the active player: keep the source you used last (or autostart_source)
+#           while it is running, otherwise pick a playing session
 #   Desktop: yandex, spotify, apple, deezer, tidal, vk, twitch
 #   Browser : edge, chrome, firefox, opera, brave, yandexbrowser, vivaldi
 #             (SoundCloud, YouTube Music, VK and any web player in that browser)
@@ -73,6 +74,7 @@ bass_motion_blur = true        # subtle motion blur while the bass shakes the ca
 bass_shake_threshold = 20     # 0-100: bass drive below this does not react (0 = even quiet rumble, 100 = off)
 bass_shake_strength = 85      # 0-100: shake strength (squared: 85 = ~72% of full amplitude)
 bass_shake_buzz = 60          # 0-100: fast body/panel buzz and camera flutter (0 = off)
+bass_susp_strength = 100      # 0-100: beat-synced body suspension bounce on the bass (100 = full, 0 = off)
 # Frame generation (DLSS-G / FSR FG / XeSS FG): when a frame generator is loaded, the shake and the
 # bass panel flex switch to a slower low-frequency profile that linear frame interpolation can follow
 # (set false to keep the old near-Nyquist shake and 2/4/6/8 Hz panel modes).

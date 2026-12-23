@@ -136,6 +136,10 @@ static PROCESS_PID: AtomicU32 = AtomicU32::new(0);
 /// Last source actually used (auto mode): remembered for the session and saved as `last_source`
 /// in the config, so auto stays on it and tries it first next session.
 static LAST_USED: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
+/// Source launched by autostart at game start and the moment its startup grace expires. While the
+/// launched process is still coming up, auto mode must not switch to another playing session (a
+/// browser tab left playing at game start).
+static AUTOSTART_PENDING: LazyLock<Mutex<Option<(String, std::time::Instant)>>> = LazyLock::new(|| Mutex::new(None));
 static CONFIG: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
 
 /// Built-in sources plus `custom_sources` from vi_ultimate_radio.toml. Custom entries
@@ -357,6 +361,16 @@ pub fn set_override(id: Option<&str>) {
     if let Ok(mut ov) = OVERRIDE.lock() {
         *ov = id.filter(|s| !s.eq_ignore_ascii_case("auto")).map(|s| s.to_string());
     }
+}
+
+/// True while the preferred source launched by autostart at game start is still starting up.
+pub fn autostart_pending(id: &str) -> bool {
+    if let Ok(g) = AUTOSTART_PENDING.lock() {
+        if let Some((s, until)) = g.as_ref() {
+            return s.eq_ignore_ascii_case(id) && std::time::Instant::now() < *until;
+        }
+    }
+    false
 }
 
 /// Last source that was actually used (auto mode): runtime value first, then `last_source` from
@@ -884,6 +898,9 @@ pub fn ensure_autostart() {
         Some(exe) => {
             if launch_app(&exe) {
                 crate::log(&format!("autostart: {id} was not running; launched (no playback until first use)"));
+                if let Ok(mut g) = AUTOSTART_PENDING.lock() {
+                    *g = Some((id.clone(), std::time::Instant::now() + std::time::Duration::from_secs(10)));
+                }
                 tame_launched(&id, 8000);
             } else {
                 crate::log(&format!("autostart: could not launch {id} ({exe})"));

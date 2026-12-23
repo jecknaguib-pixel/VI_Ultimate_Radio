@@ -216,6 +216,9 @@ fn handle_command(payload: &str) {
                 let id = d.id.to_string();
                 let saved = crate::source::set_config("source", &id);
                 crate::source::set_override(Some(&id));
+                // Also make it the remembered auto-mode preference, so switching back to auto
+                // later starts from the source the user actually listens to.
+                crate::source::remember_used(&id);
                 crate::log(&format!("menu: source = {id} (saved={saved})"));
             }
         }
@@ -358,7 +361,7 @@ pub fn state_json(title: &str, artist: &str, status: &str) -> String {
     sources.push(']');
     let mode = crate::source::requested_mode();
     format!(
-        "{{\"author\":\"vzlslvt\",\"version\":\"1.1.4\",\"source\":\"{}\",\"label\":\"{}\",\"mode\":\"{}\",\"station\":\"{}\",\"title\":\"{}\",\"artist\":\"{}\",\"status\":\"{}\",\"hotkey\":\"{}\",\"pad\":\"{}\",\"autostart\":{},\"pause_on_start\":{},\"vol_car\":{},\"vol_portable\":{},\"in_car\":{},\"volume\":{},\"volume_bar\":{},\"wheel_help\":{},\"bass_shake\":{},\"bass_motion_blur\":{},\"bass_fg_fix\":{},\"frame_gen\":{},\"bass_shake_threshold\":{},\"bass_shake_strength\":{},\"bass_shake_buzz\":{},\"bass_boost_db\":{},\"lang\":\"{}\",\"sources\":{}}}",
+        "{{\"author\":\"vzlslvt\",\"version\":\"1.1.4\",\"source\":\"{}\",\"label\":\"{}\",\"mode\":\"{}\",\"station\":\"{}\",\"title\":\"{}\",\"artist\":\"{}\",\"status\":\"{}\",\"hotkey\":\"{}\",\"pad\":\"{}\",\"autostart\":{},\"pause_on_start\":{},\"vol_car\":{},\"vol_portable\":{},\"in_car\":{},\"volume\":{},\"volume_bar\":{},\"wheel_help\":{},\"bass_shake\":{},\"bass_motion_blur\":{},\"bass_fg_fix\":{},\"frame_gen\":{},\"bass_shake_threshold\":{},\"bass_shake_strength\":{},\"bass_shake_buzz\":{},\"bass_susp_strength\":{},\"bass_boost_db\":{},\"lang\":\"{}\",\"sources\":{}}}",
         cur.id,
         crate::source::json_escape(cur.label),
         crate::source::json_escape(&mode),
@@ -383,6 +386,7 @@ pub fn state_json(title: &str, artist: &str, status: &str) -> String {
         crate::bass::shake_threshold(),
         crate::bass::shake_strength(),
         crate::bass::shake_buzz(),
+        crate::source::config_num("bass_susp_strength").filter(|n| n.is_finite()).unwrap_or(100.0).round().clamp(0.0, 100.0) as i32,
         crate::bass::boost_db().round() as i32,
         crate::source::json_escape(&crate::source::config_value("lang").unwrap_or_else(|| "en".into())),
         sources)
