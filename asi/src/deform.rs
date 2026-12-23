@@ -194,6 +194,57 @@ unsafe fn resolve_container(image: usize, c01: usize) -> Option<usize> {
     Some(container)
 }
 
+/// Picks a part for the lazy deformation-container creation (Lua `deform_init_wake`): the first id
+/// from `BODY_PANELS` that this car's G15 part list actually has (bonnet is preferred). A car with
+/// no bonnet (or a different panel set) used to ignore the hard-coded bonnet wake, so its container
+/// was never created and deformation did nothing. Returns (signed joaat id, count of body panels
+/// present). Cached per vehicle handle: the G15 walk uses VirtualQuery and runs once per car.
+static WAKE_PART: LazyLock<Mutex<(usize, i32, u32)>> = LazyLock::new(|| Mutex::new((0, 0, 0)));
+
+unsafe fn wake_info_uncached(image: usize, veh: usize) -> (i32, u32) {
+    let fallback = BODY_PANELS[0] as i32;
+    let (ecs, _c01) = match c01_of(image, veh) { Some(v) => v, None => return (fallback, 0) };
+    let g15_get: unsafe extern "system" fn(u32) -> usize = std::mem::transmute(image + FN_G15_GET);
+    let g15 = g15_get(ecs);
+    if g15 == 0 || !crate::probe::readable(g15 + G15_COUNT, 8) { return (fallback, 0); }
+    let count = rd(g15 + G15_COUNT).min(256) as usize;
+    let array = rq(g15 + G15_ARRAY);
+    if array == 0 { return (fallback, 0); }
+    let mut present: Vec<u32> = Vec::new();
+    for i in 0..count {
+        let rec = array + i * 0x20;
+        if !crate::probe::readable(rec, 0x20) { continue; }
+        let pp = rq(rec);
+        if pp == 0 || !crate::probe::readable(pp, 4) { continue; }
+        let id = rd(pp);
+        if BODY_PANELS.contains(&id) && !present.contains(&id) { present.push(id); }
+    }
+    let chosen = BODY_PANELS.iter().copied().find(|id| present.contains(id)).unwrap_or(BODY_PANELS[0]);
+    (chosen as i32, present.len() as u32)
+}
+
+fn wake_info(image: usize, veh: usize) -> (i32, u32) {
+    if veh == 0 { return (BODY_PANELS[0] as i32, 0); }
+    if let Ok(g) = WAKE_PART.lock() {
+        if g.0 == veh && g.1 != 0 { return (g.1, g.2); }
+    }
+    let info = unsafe { wake_info_uncached(image, veh) };
+    if let Ok(mut g) = WAKE_PART.lock() { *g = (veh, info.0, info.1); }
+    info
+}
+
+/// Signed joaat id of a body panel present on the current player's car (for the Lua wake event).
+pub fn wake_part_id() -> i32 {
+    let Some((image, _)) = crate::find_image() else { return BODY_PANELS[0] as i32; };
+    let veh = current_vehicle(image);
+    wake_info(image, veh).0
+}
+
+/// True while a deformation target (container) is armed for the bass flex.
+pub fn is_armed() -> bool {
+    STATE.lock().map(|st| st.active && st.container != 0).unwrap_or(false)
+}
+
 unsafe fn ecs_of_c01(c01: usize) -> u32 {
     if c01 == 0 || !crate::probe::readable(c01 + 8, 8) { return 0; }
     let tagged = rq(c01 + 8);
@@ -2806,7 +2857,10 @@ pub fn op_cmd(payload: &str) {
             ARM_ACTIVE.store(false, Ordering::Relaxed);
         }
     }
-    if container == 0 { fail_log("deform op: container unresolved, waiting"); return; }
+    if container == 0 {
+        fail_log(&format!("deform op: container unresolved, waiting (veh {veh:#x} c01 {c01:#x})"));
+        return;
+    }
     // On arming only: make sure the container is still readable. A stale / not yet initialised
     // container must never be dereferenced (the 1.1.0 crash was rq(container+0x130) = 0xFF..FF -> rb).
     let was_active = STATE.lock().map(|st| st.active).unwrap_or(false);

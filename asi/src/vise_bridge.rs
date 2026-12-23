@@ -273,6 +273,11 @@ fn handle_command(payload: &str) {
             // Scripted wind override for the GPU strand-hair simulation (see hair.rs).
             crate::hair::command(payload);
         }
+        "deform_wake" => {
+            let part = json_get(payload, "part").unwrap_or_default();
+            let attempt = json_get(payload, "n").unwrap_or_default();
+            crate::log(&format!("deform op: wake #{attempt} part {part} (Lua poke for lazy container creation)"));
+        }
         "deform_probe" => {
             crate::deform::probe();
         }
@@ -409,12 +414,13 @@ pub fn emit_volume_event_for(car: bool) {
 
 /// Emit the current bass-shake amount (0..1) for the Luau side, which applies the game's gameplay-camera shake
 /// native each tick. Sent from the link thread at ~20 Hz while active and once when it returns to zero.
-pub fn emit_bass_event(amount: f32, punch: f32, sub: f32, kick: f32, lowmid: f32, click: f32, beat: f32, bpm: f32, conf: f32) {
+pub fn emit_bass_event(amount: f32, punch: f32, sub: f32, kick: f32, lowmid: f32, click: f32, beat: f32, bpm: f32, conf: f32, deform: bool, wake: i32) {
     if has_host() {
         emit("viradio:bass", &format!(
-            "{{\"amount\":{:.3},\"punch\":{:.3},\"sub\":{:.3},\"kick\":{:.3},\"lowmid\":{:.3},\"click\":{:.3},\"beat\":{:.3},\"bpm\":{:.1},\"conf\":{:.3}}}",
+            "{{\"amount\":{:.3},\"punch\":{:.3},\"sub\":{:.3},\"kick\":{:.3},\"lowmid\":{:.3},\"click\":{:.3},\"beat\":{:.3},\"bpm\":{:.1},\"conf\":{:.3},\"deform\":{},\"wake\":{}}}",
             amount.clamp(0.0, 1.0), punch.clamp(0.0, 1.0), sub.clamp(0.0, 1.0), kick.clamp(0.0, 1.0),
-            lowmid.clamp(0.0, 1.0), click.clamp(0.0, 1.0), beat.clamp(0.0, 1.0), bpm.clamp(0.0, 300.0), conf.clamp(0.0, 1.0)));
+            lowmid.clamp(0.0, 1.0), click.clamp(0.0, 1.0), beat.clamp(0.0, 1.0), bpm.clamp(0.0, 300.0), conf.clamp(0.0, 1.0),
+            if deform { "true" } else { "false" }, wake));
     }
 }
 

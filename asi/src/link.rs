@@ -505,6 +505,8 @@ impl Link {
         let changed = (amount - self.last_bass_amount).abs() > 0.002 || active != self.last_bass_active;
         if (active || self.last_bass_active) && (heartbeat || changed) {
             let on = active && bass.level > 0.02;
+            let deform_armed = crate::deform::is_armed();
+            let wake_part = if deform_armed { 0 } else { crate::deform::wake_part_id() };
             crate::vise_bridge::emit_bass_event(
                 amount,
                 if on { bass.punch } else { 0.0 },
@@ -514,7 +516,8 @@ impl Link {
                 if on { bass.click } else { 0.0 },
                 if on { bass.beat } else { 0.0 },
                 if on { bass.bpm } else { 0.0 },
-                if on { bass.conf } else { 0.0 });
+                if on { bass.conf } else { 0.0 },
+                deform_armed, wake_part);
             self.last_bass_amount = amount;
             self.last_bass_active = active;
             self.last_bass_emit = Instant::now();

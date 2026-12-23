@@ -1513,6 +1513,7 @@ bass_shake = {
     punch_target = 0, punch = 0,
     sub_target = 0, sub = 0, kick_target = 0, kick = 0, lowmid_target = 0, lowmid = 0,
     click_target = 0, click = 0, beat_target = 0, beat = 0, bpm = 0, conf = 0,
+    deform_armed = false, deform_wake = nil,
     cam_amp = 0, body_amp = 0, susp_amp = 0, fg = false, rattle_total = 0,
     clock = 0, last_event = -10,
     cam_started = false, cam_retry_at = 0,
@@ -1552,6 +1553,9 @@ local function apply_bass_event(payload: any)
     bass_shake.beat_target = math.clamp(tonumber(payload.beat) or 0, 0, 1)
     bass_shake.bpm = tonumber(payload.bpm) or 0
     bass_shake.conf = math.clamp(tonumber(payload.conf) or 0, 0, 1)
+    if type(payload.deform) == "boolean" then bass_shake.deform_armed = payload.deform end
+    local wk = tonumber(payload.wake)
+    if wk ~= nil and wk ~= 0 then bass_shake.deform_wake = math.floor(wk) end
     bass_shake.last_event = bass_shake.clock
 end
 
@@ -2128,6 +2132,7 @@ local BODY_PANEL_IDS: { [number]: boolean } = {
 
 local deform_ctl = {
     veh = nil, active = false, excited = {}, last_send = -10, last_wake = -10, quiet_since = 0, dbg_t = -10,
+    wake_n = 0, wake_t = -10, wake_last = nil,
 }
 
 local function deform_valid_veh(veh: any): boolean
@@ -2196,11 +2201,49 @@ deform_reset = function()
     deform_ctl.invalid_since = nil
     -- the next activation re-sends the tiny wake event so a reused vehicle handle still gets its container
     deform_ctl.woke_veh = nil
+    deform_ctl.wake_n = 0
+    deform_ctl.wake_t = -10
+    deform_ctl.wake_last = nil
+    bass_shake.deform_armed = false
+    bass_shake.deform_wake = nil
 end
 
-local function deform_init_wake(veh: any)
-    local sid = deform_signed_id(0x659da09b) -- bonnet
+-- Standard cosmetic body panels (bonnet, boot, roof, door, bumper). The ASI tells us which one
+-- exists on the current car (payload.wake); the rest are fallbacks in case the G15 list is not
+-- readable yet when the first wake is sent.
+local WAKE_PARTS = { 0x659da09b, 0xb55e9119, 0xbc96a7e5, 0xe179bcee, 0x8d48fd33, 0x6801c9cc, 0x98303b0f }
+
+local function deform_init_wake(veh: any, sid: number, n: number)
     pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_PART_DAMAGE", "h,i32,f32,b,b,h,i32->", veh, sid, 1.0, false, false, veh, 0)
+    send({ cmd = "deform_wake", part = tostring(sid), n = tostring(n) })
+end
+
+-- One wake attempt: the game creates its deformation container lazily on a part damage event, and
+-- the hard-coded bonnet id does nothing on a car without a bonnet (or when the first call lands
+-- before the car is ready). Try the panel the ASI found on this car first, then cycle the others.
+local function deform_wake_attempt(veh: any)
+    local n = deform_ctl.wake_n or 0
+    local preferred = bass_shake.deform_wake
+    local last = deform_ctl.wake_last
+    local sid = nil
+    if n == 0 and preferred ~= nil and preferred ~= 0 then
+        sid = preferred
+    else
+        if preferred ~= nil and preferred ~= 0 and preferred ~= last then
+            sid = preferred
+        else
+            for k = 0, #WAKE_PARTS - 1 do
+                local cand = deform_signed_id(WAKE_PARTS[((n + k) % #WAKE_PARTS) + 1])
+                if cand ~= last then sid = cand; break end
+            end
+        end
+    end
+    if sid == nil then sid = deform_signed_id(WAKE_PARTS[1]) end
+    deform_ctl.wake_last = sid
+    deform_ctl.wake_t = hair_ctl.clock
+    deform_ctl.wake_n = n + 1
+    deform_ctl.woke_veh = veh
+    deform_init_wake(veh, sid, deform_ctl.wake_n)
 end
 
 local function update_deform(dt: number)
@@ -2242,12 +2285,16 @@ local function update_deform(dt: number)
         if not deform_ctl.active then
             deform_ctl.active = true
             deform_ctl.last_send = -10
-            deform_ctl.wake_t = hair_ctl.clock
-            -- create the game's deformation container once per vehicle (one tiny damage event)
-            if deform_ctl.woke_veh ~= veh then
-                deform_ctl.woke_veh = veh
-                deform_init_wake(veh)
-            end
+            deform_ctl.wake_t = -10
+            deform_ctl.wake_n = 0
+            deform_ctl.wake_last = nil
+        end
+        -- Create the game's deformation container (one tiny damage event to an existing body panel).
+        -- While the ASI reports the container is not armed yet, retry a few times with another panel:
+        -- the first poke can be lost if the car is still initialising, and a car may have no bonnet.
+        if bass_shake.deform_armed ~= true and (deform_ctl.wake_n or 0) < 4
+            and hair_ctl.clock - (deform_ctl.wake_t or -10) >= 1.5 then
+            deform_wake_attempt(veh)
         end
         local env = math.max(sub, kick)
         deform_ctl.last_env = env
