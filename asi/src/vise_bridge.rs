@@ -324,6 +324,20 @@ pub fn emit_procs() {
 
 pub fn has_host() -> bool { EMIT.load(Ordering::SeqCst) != 0 }
 
+/// True when a frame-generation library is loaded in the game process: NVIDIA DLSS Frame
+/// Generation (Streamline's nvngx_dlssg / sl.dlss_g), AMD FSR Frame Generation or Intel XeSS FG.
+/// The Lua side uses it to switch the bass shake to a low-frequency, FG-interpolatable profile.
+fn fg_loaded() -> bool {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    fn loaded(name: &str) -> bool {
+        let mut w: Vec<u16> = name.encode_utf16().collect();
+        w.push(0);
+        unsafe { !GetModuleHandleW(w.as_ptr()).is_null() }
+    }
+    loaded("nvngx_dlssg.dll") || loaded("sl.dlss_g.dll")
+        || loaded("amd_fidelityfx_framegeneration_dx12.dll") || loaded("libxess_fg.dll")
+}
+
 /// JSON state for the Luau menu: current source, track, status, source list.
 pub fn state_json(title: &str, artist: &str, status: &str) -> String {
     let cur = crate::source::current();
@@ -339,7 +353,7 @@ pub fn state_json(title: &str, artist: &str, status: &str) -> String {
     sources.push(']');
     let mode = crate::source::requested_mode();
     format!(
-        "{{\"author\":\"vzlslvt\",\"version\":\"1.1.4\",\"source\":\"{}\",\"label\":\"{}\",\"mode\":\"{}\",\"station\":\"{}\",\"title\":\"{}\",\"artist\":\"{}\",\"status\":\"{}\",\"hotkey\":\"{}\",\"pad\":\"{}\",\"autostart\":{},\"pause_on_start\":{},\"vol_car\":{},\"vol_portable\":{},\"in_car\":{},\"volume\":{},\"volume_bar\":{},\"wheel_help\":{},\"bass_shake\":{},\"bass_motion_blur\":{},\"bass_shake_threshold\":{},\"bass_shake_strength\":{},\"bass_shake_buzz\":{},\"bass_boost_db\":{},\"lang\":\"{}\",\"sources\":{}}}",
+        "{{\"author\":\"vzlslvt\",\"version\":\"1.1.4\",\"source\":\"{}\",\"label\":\"{}\",\"mode\":\"{}\",\"station\":\"{}\",\"title\":\"{}\",\"artist\":\"{}\",\"status\":\"{}\",\"hotkey\":\"{}\",\"pad\":\"{}\",\"autostart\":{},\"pause_on_start\":{},\"vol_car\":{},\"vol_portable\":{},\"in_car\":{},\"volume\":{},\"volume_bar\":{},\"wheel_help\":{},\"bass_shake\":{},\"bass_motion_blur\":{},\"bass_fg_fix\":{},\"frame_gen\":{},\"bass_shake_threshold\":{},\"bass_shake_strength\":{},\"bass_shake_buzz\":{},\"bass_boost_db\":{},\"lang\":\"{}\",\"sources\":{}}}",
         cur.id,
         crate::source::json_escape(cur.label),
         crate::source::json_escape(&mode),
@@ -359,6 +373,8 @@ pub fn state_json(title: &str, artist: &str, status: &str) -> String {
         if crate::source::config_bool("wheel_help", true) { "true" } else { "false" },
         if crate::bass::shake_enabled() { "true" } else { "false" },
         if crate::bass::motion_blur_enabled() { "true" } else { "false" },
+        if crate::source::config_bool("bass_fg_fix", true) { "true" } else { "false" },
+        if fg_loaded() { "true" } else { "false" },
         crate::bass::shake_threshold(),
         crate::bass::shake_strength(),
         crate::bass::shake_buzz(),

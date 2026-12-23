@@ -23,6 +23,8 @@ local state = {
     volume = 100,
     bass_shake = true,
     bass_motion_blur = true,
+    bass_fg_fix = true,
+    frame_gen = false,
     bass_shake_threshold = 20,
     bass_shake_strength = 85,
     bass_shake_buzz = 60,
@@ -1363,6 +1365,8 @@ local function apply_state(payload: any)
     if vn ~= nil then state.volume = math.floor(vn) end
     if type(payload.bass_shake) == "boolean" then state.bass_shake = payload.bass_shake end
     if type(payload.bass_motion_blur) == "boolean" then state.bass_motion_blur = payload.bass_motion_blur end
+    if type(payload.bass_fg_fix) == "boolean" then state.bass_fg_fix = payload.bass_fg_fix end
+    if type(payload.frame_gen) == "boolean" then state.frame_gen = payload.frame_gen end
     if type(payload.volume_bar) == "boolean" then state.volume_bar = payload.volume_bar end
     if type(payload.wheel_help) == "boolean" then state.wheel_help = payload.wheel_help end
     local bt = tonumber(payload.bass_shake_threshold)
@@ -1493,7 +1497,7 @@ bass_shake = {
     punch_target = 0, punch = 0,
     sub_target = 0, sub = 0, kick_target = 0, kick = 0, lowmid_target = 0, lowmid = 0,
     click_target = 0, click = 0, beat_target = 0, beat = 0, bpm = 0, conf = 0,
-    cam_amp = 0, body_amp = 0, susp_amp = 0,
+    cam_amp = 0, body_amp = 0, susp_amp = 0, fg = false, rattle_total = 0,
     clock = 0, last_event = -10,
     cam_started = false, cam_retry_at = 0,
     fps_est = 30, f_shiver = 11, f_buzz = 12, f_susp = 11.5, susp_phase = 0,
@@ -1827,15 +1831,24 @@ local function update_camera_shake(dt: number)
     if UI.is_open(page) then return end
     local buzz = math.clamp((state.bass_shake_buzz or 60) / 100, 0, 1)
     local active = bass_shake.cam_amp > 0.006
-    -- Fast amplitude flutter on top of the smooth shake (secondary to the body effect).
+    -- Amplitude flutter on top of the smooth shake (secondary to the body effect). With frame
+    -- generation the flutter is slow (its frequency follows the base fps at a low ratio) and a
+    -- rattle is a smooth dip spread over several frames instead of a 1-frame spike the generator
+    -- would smear across its interpolated frames.
     local flutter = 1.0 + CAM_BUZZ_DEPTH * buzz * noise1(bass_shake.clock * bass_shake.f_buzz + 7.7)
     if bass_shake.rattle_frames > 0 then
-        flutter = flutter + 0.25 * buzz * bass_shake.rattle_z
+        if bass_shake.fg then
+            flutter = flutter + 0.12 * buzz * bass_shake.rattle_z * (bass_shake.rattle_frames / math.max(1, bass_shake.rattle_total))
+        else
+            flutter = flutter + 0.25 * buzz * bass_shake.rattle_z
+        end
     end
     local amp = math.clamp(bass_shake.cam_amp * flutter, 0.002, CAM_MAX)
     if active then
-        if state.bass_motion_blur then
+        if state.bass_motion_blur and not bass_shake.fg then
             -- Full motion blur allowed for this update; the camera motion supplies the actual motion.
+            -- With frame generation the forced motion blur is skipped (the generator already
+            -- interpolates frames and the extra blur turns the shake into smear).
             pcall(vise.native.call, "CAMERA::SET_GAMEPLAY_CAM_MAX_MOTION_BLUR_STRENGTH_THIS_UPDATE", "f32->", 1.0)
         end
         local ok, shaking = pcall(vise.native.call, "CAMERA::IS_SCRIPT_GLOBAL_SHAKING", "->b")
@@ -1875,6 +1888,7 @@ local function update_body_shake(dt: number)
     bass_shake.rattle_signal = 0.0
     if bass_shake.rattle_frames > 0 then
         bass_shake.rattle_signal = bass_shake.rattle_z
+        if bass_shake.fg then bass_shake.rattle_signal = bass_shake.rattle_signal * (bass_shake.rattle_frames / math.max(1, bass_shake.rattle_total)) end
         bass_shake.rattle_frames -= 1
     end
     if bass_shake.susp_amp <= 0.005 or bass_shake.near <= 0.001 then return end
@@ -1891,7 +1905,14 @@ local function update_body_shake(dt: number)
     if not ok_ex or exists ~= true then return end
 
     -- One steady vertical sine carrier; the slowly smoothed envelope keeps the travel stable (no fast/slow jumps).
-    local fz = SUSP_ACCEL * bass_shake.susp_amp * bass_shake.near * math.sin(bass_shake.susp_phase)
+    -- In frame-generation mode the frequency follows the base fps at a lower ratio, so the same
+    -- acceleration gives a larger visible travel (~1 cm): the car moves as an object, which the
+    -- generator tracks with real motion vectors, and the panel deformation rides on top of it.
+    local accel = SUSP_ACCEL
+    if bass_shake.fg then
+        accel = math.clamp(0.010 * (TAU * bass_shake.f_susp) ^ 2, SUSP_ACCEL, 6.5)
+    end
+    local fz = accel * bass_shake.susp_amp * bass_shake.near * math.sin(bass_shake.susp_phase)
     if math.abs(fz) > 0.0005 then
         -- Offset is exactly 0: no pitch/roll torque, the body only moves straight up and down.
         local ok_force = pcall(vise.native.call, "ENTITY::APPLY_FORCE_TO_ENTITY", "h,i32,v3,v3,i32,b,b,b,b,b->",
@@ -1957,9 +1978,21 @@ local function update_bass_shake(dt: number)
     -- motion is steady instead of drifting between fast and slow.
     local fps = if dt > 0.001 then 1.0 / dt else bass_shake.fps_est
     bass_shake.fps_est += (fps - bass_shake.fps_est) * math.min(1, dt * 0.5)
-    bass_shake.f_shiver = math.clamp(bass_shake.fps_est * 0.42, 11.0, 24.0)
-    bass_shake.f_buzz = math.clamp(bass_shake.fps_est * 0.47, 12.0, 27.0)
-    bass_shake.f_susp = math.clamp(bass_shake.fps_est * 0.40, 10.5, 24.0)
+    -- Frame generation (DLSS-G / FSR FG / XeSS FG, 2x..6x) interpolates linearly between the base
+    -- frames: motion near the base Nyquist is reconstructed wrong (smeared or frozen), especially
+    -- with a static camera. The FG profile keeps the frequencies tied to the base fps but far
+    -- below it (0.09 / 0.05 / 0.075 fps): linear-interpolation error of a sine is (2*pi*f*dt)^2/8,
+    -- about 2-5% here, and it does not depend on the multiplier (the base frame interval sets it).
+    bass_shake.fg = state.frame_gen == true and state.bass_fg_fix ~= false
+    if bass_shake.fg then
+        bass_shake.f_shiver = math.clamp(bass_shake.fps_est * 0.075, 1.8, 6.0)
+        bass_shake.f_buzz = math.clamp(bass_shake.fps_est * 0.05, 1.2, 4.0)
+        bass_shake.f_susp = math.clamp(bass_shake.fps_est * 0.09, 2.0, 6.0)
+    else
+        bass_shake.f_shiver = math.clamp(bass_shake.fps_est * 0.42, 11.0, 24.0)
+        bass_shake.f_buzz = math.clamp(bass_shake.fps_est * 0.47, 12.0, 27.0)
+        bass_shake.f_susp = math.clamp(bass_shake.fps_est * 0.40, 10.5, 24.0)
+    end
     bass_shake.susp_phase = (bass_shake.susp_phase + TAU * bass_shake.f_susp * dt) % TAU
     local susp_rate = if bass_shake.cur > bass_shake.susp_amp then SUSP_ATTACK else SUSP_RELEASE
     bass_shake.susp_amp += (bass_shake.cur - bass_shake.susp_amp) * math.min(1, dt * susp_rate)
@@ -1985,7 +2018,12 @@ local function update_bass_shake(dt: number)
         local over = bass_shake.body_amp - RATTLE_START
         local rate = RATTLE_RATE * math.pow(over / (1.0 - RATTLE_START), 1.2) * buzz
         if math.random() < rate * dt then
-            bass_shake.rattle_frames = if math.random() < 0.25 then 2 else 1
+            if bass_shake.fg then
+                bass_shake.rattle_frames = math.max(1, math.floor(0.12 / math.max(dt, 0.001) + 0.5))
+            else
+                bass_shake.rattle_frames = if math.random() < 0.25 then 2 else 1
+            end
+            bass_shake.rattle_total = bass_shake.rattle_frames
             bass_shake.rattle_x = math.random() * 2.0 - 1.0
             bass_shake.rattle_y = math.random() * 2.0 - 1.0
             local z = math.random() * 2.0 - 1.0
