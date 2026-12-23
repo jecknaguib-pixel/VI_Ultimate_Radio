@@ -512,6 +512,14 @@ struct DentState {
     /// copyable only during the game's mask/copy step (the bit is cleared right after the call).
     extra: Vec<(usize, usize, usize)>,
     glass_set: bool,
+    /// Diagnostic snapshot of mesh+0x20 per-part entries (stride 0x30): flags u16, record index u16
+    /// at +2, base index u16 at +6.
+    mf_flags: Vec<u16>,
+    mf_rec: Vec<u16>,
+    mf_base: Vec<u16>,
+    /// Previous frame's (mode, state byte) per flagged+extra part: logs one line whenever a part's
+    /// mode or game state changes (with the reason/displacement).
+    prev_modes: Vec<(u8, u8)>,
     /// Bounding box of the target car's flagged vertices (for logging matching fragments).
     bbox: [f32; 6],
     scan: Vec<(usize, usize, usize)>,
@@ -566,7 +574,7 @@ static DENT: LazyLock<Mutex<DentState>> = LazyLock::new(|| Mutex::new(DentState 
     frame_delta: Vec::new(), last_written: Vec::new(), bind_pos: Vec::new(), bind_mesh: 0, bind_cont: 0, has_bind: false,
     seen: Vec::new(), gen: 0, touched: Vec::new(),
     vdir: Vec::new(), vwt: Vec::new(), vtgt: Vec::new(), vgrp: Vec::new(), flagged: Vec::new(),
-    extra: Vec::new(), glass_set: false, bbox: [0.0; 6],
+    extra: Vec::new(), glass_set: false, mf_flags: Vec::new(), mf_rec: Vec::new(), mf_base: Vec::new(), prev_modes: Vec::new(), bbox: [0.0; 6],
     part_mode: Vec::new(), part_xf: Vec::new(), part_rot: Vec::new(), repair_any: false, pub_off: 0.0, scan: Vec::new(),
     weights_ready: false, groups: 0, static_parts: 0, calib: [GroupCalib::default(); 4],
     moved_g: [0; 4], max_g: [0.0; 4], dead_t: [0.0; 4], ox: [0.0; 4], ov: [0.0; 4], beat_phase: 0.0, beat_pulse: 0.0, beat_prev: 0.0,
@@ -1615,6 +1623,28 @@ unsafe fn build_weights(st: &mut DentState, p140: usize, maxv: usize, flagged: &
         } else { 0 };
         ps.push_str(&format!(" | p{idx}[fl={fl:#x} n={n} r{} b{} s{} u{} w={wmax:.2}]", cnt[0], cnt[1], cnt[2], cnt[3]));
     }
+    // Diagnostics: mesh+0x20 per-part entries (stride 0x30: flags u16, record index u16 at +2, base
+    // index u16 at +6) and the container's per-part state bytes. One line per container.
+    st.mf_flags.clear(); st.mf_rec.clear(); st.mf_base.clear();
+    let mut m20s = String::new();
+    if mesh != 0 && crate::probe::readable(mesh, 0x28) {
+        let m20 = rq(mesh + 0x20);
+        let mcnt = (rd(mesh + 4) as usize).min(4096);
+        if m20 != 0 && mcnt > 0 && crate::probe::readable(m20, mcnt * 0x30) {
+            for i in 0..mcnt {
+                let e = m20 + i * 0x30;
+                let fl = std::ptr::read_unaligned(e as *const u16);
+                let rec = std::ptr::read_unaligned((e + 2) as *const u16);
+                let bas = std::ptr::read_unaligned((e + 6) as *const u16);
+                st.mf_flags.push(fl); st.mf_rec.push(rec); st.mf_base.push(bas);
+                if fl != 0 {
+                    let stb = if st.states_ptr != 0 && i < 256 && crate::probe::readable(st.states_ptr + i, 1) { rb(st.states_ptr + i) } else { 0xFF };
+                    m20s.push_str(&format!(" p{i}[fl=0x{fl:x} rec={rec} base={bas} st={stb:#x}]"));
+                }
+            }
+        }
+    }
+    if !m20s.is_empty() { crate::log(&format!("deform m20: mesh {mesh:#x} entries {}{}", st.mf_flags.len(), m20s)); }
     st.weights_ready = true;
     let rej = if reject.is_empty() { String::new() } else { format!(" bind_reject={reject}") };
     crate::log(&format!("deform weights: parts {} glass {} rigid {} active {} nonzero {}/{} mismatch {} bbox x[{:.2},{:.2}] y[{:.2},{:.2}] z[{:.2},{:.2}] src={}{}{}{}{}",
@@ -1811,6 +1841,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
             st.vwt = vec![0.0; maxv]; st.vdir = vec![[0.0; 3]; maxv]; st.vtgt = vec![0.0; maxv]; st.vgrp = vec![0u8; maxv];
             st.flagged.clear();
             st.extra.clear(); st.glass_set = false;
+            st.mf_flags.clear(); st.mf_rec.clear(); st.mf_base.clear(); st.prev_modes.clear();
         } else {
             // same car, layout changed (part flags/counts/pointer): rebuild weights, keep the oscillator
             // phase so the panels do not jump.
@@ -1830,6 +1861,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
             st.pub_off = 0.0;
             st.flagged.clear();
             st.extra.clear(); st.glass_set = false;
+            st.mf_flags.clear(); st.mf_rec.clear(); st.mf_base.clear(); st.prev_modes.clear();
             if st.has_bind && st.bind_pos.len() != maxv { st.has_bind = false; st.bind_pos.clear(); st.bind_mesh = 0; st.bind_cont = 0; }
             let _ = (p140_changed, old_maxv);
         }
@@ -2006,13 +2038,17 @@ unsafe fn inject_target(container: usize, t0: Instant) {
         st.part_xf.clear();
         st.part_rot.clear();
         if st.has_bind && p140 != 0 {
+            // (part idx, mode, state byte, max disp, max radial dev, max displacement variance, rigid angle)
+            let mut diag: Vec<(usize, u8, u8, f32, f32, f32, f32)> = Vec::new();
             for pass in 0..2 {
                 let list: &[(usize, usize, usize)] = if pass == 0 { &st.flagged } else { &st.extra };
                 for &(pidx, base, cnt) in list {
                     let mut mode = 0u8;
                     let mut xf = [1.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
                     let mut rot = 0.0f32;
-                    if states != 0 && pidx < 256 && (rb(states + pidx) & 7) == 5 {
+                    let stb = if states != 0 && pidx < 256 { rb(states + pidx) } else { 0xFF };
+                    let (mut d_disp, mut d_rad, mut d_var) = (0.0f32, 0.0f32, 0.0f32);
+                    if states != 0 && pidx < 256 && (stb & 7) == 5 {
                         mode = 2;
                     }
                     if mode != 2 && cnt >= 3 && base + cnt <= st.bind_pos.len() {
@@ -2055,6 +2091,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
                                 let el = (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt();
                                 if el > max_var { max_var = el; }
                             }
+                            d_disp = max_disp; d_rad = max_rad; d_var = max_var;
                             let rigid = max_disp > REPAIR_LO && max_rad < RIGID_TOL && max_var > RIGID_VAR_MIN;
                             if rigid {
                                 mode = 1;
@@ -2085,7 +2122,32 @@ unsafe fn inject_target(container: usize, t0: Instant) {
                     st.part_mode.push(mode);
                     st.part_xf.push(xf);
                     st.part_rot.push(rot);
+                    diag.push((pidx, mode, stb, d_disp, d_rad, d_var, rot));
                 }
+            }
+            // Diagnostic: log one line whenever a part's mode or container state byte changes.
+            let changed = st.prev_modes.len() != diag.len()
+                || diag.iter().enumerate().any(|(i, d)| { let p = st.prev_modes[i]; p.0 != d.1 || p.1 != d.2 });
+            if changed {
+                let mut s = String::new();
+                for (i, d) in diag.iter().enumerate() {
+                    let prev = st.prev_modes.get(i).copied().unwrap_or((0, 0));
+                    let len_changed = st.prev_modes.len() != diag.len();
+                    if !len_changed && prev.0 == d.1 && prev.1 == d.2 { continue; }
+                    let (pidx, mode, stb, disp, rad, var, rot) = *d;
+                    let fl = if st.parts_ptr != 0 {
+                        std::ptr::read_unaligned((st.parts_ptr + pidx * 0x16) as *const u16)
+                    } else { 0 };
+                    let mf = st.mf_flags.get(pidx).copied().unwrap_or(0);
+                    let rec = st.mf_rec.get(pidx).copied().unwrap_or(0xffff);
+                    let bas = st.mf_base.get(pidx).copied().unwrap_or(0xffff);
+                    let why = if (stb & 7) == 5 { "state5" } else if mode == 2 { "disp>150cm" } else if mode == 1 { "rigid" } else { "normal" };
+                    s.push_str(&format!(" p{pidx}:m{}->m{} {why} st={stb:#x} disp={:.1}cm rad={:.1}cm var={:.1}cm rot={:.0}deg fl={fl:#x} m20=0x{mf:x}/rec{rec}/base{bas}", prev.0, mode, disp * 100.0, rad * 100.0, var * 100.0, rot.to_degrees()));
+                }
+                if !s.is_empty() {
+                    crate::log(&format!("deform mode: cont {container:#x} nparts {} |{}", diag.len(), s));
+                }
+                st.prev_modes = diag.iter().map(|d| (d.1, d.2)).collect();
             }
         }
         // Generation stamp: if two flagged parts share a vertex index, the vertex is processed once.
@@ -2984,6 +3046,46 @@ pub fn restore(reason: &str) {
             return;
         }
         crate::log(&format!("deform op: release ({reason})"));
+        // Diagnostic: per-part work-vs-bind displacement at release (shows whether any part actually
+        // moved in +0x140, its direction and the game state byte). Note: the last frame's bass delta
+        // may still be present here until the hook's clean restore pass.
+        if let Ok(d) = DENT.lock() {
+            if d.container != 0 && d.p140 != 0 && d.has_bind && !d.flagged.is_empty()
+                && crate::probe::readable(d.p140, d.frame_delta.len() * 0x10)
+            {
+                let mut s = String::new();
+                for pass in 0..2 {
+                    let list: &[(usize, usize, usize)] = if pass == 0 { &d.flagged } else { &d.extra };
+                    for &(pidx, base, cnt) in list {
+                        if base + cnt > d.bind_pos.len() || base + cnt > d.frame_delta.len() { continue; }
+                        let mut mx = 0.0f32;
+                        let mut mean = [0.0f32; 3];
+                        let mut n = 0usize;
+                        for v in base..base + cnt {
+                            let cur = read_v3(d.p140 + v * 0x10);
+                            let bp = d.bind_pos[v];
+                            if !cur[0].is_finite() || !cur[1].is_finite() || !cur[2].is_finite() { continue; }
+                            let dev = [cur[0] - bp[0], cur[1] - bp[1], cur[2] - bp[2]];
+                            let dist = (dev[0] * dev[0] + dev[1] * dev[1] + dev[2] * dev[2]).sqrt();
+                            if dist > mx { mx = dist; }
+                            mean[0] += dev[0]; mean[1] += dev[1]; mean[2] += dev[2];
+                            n += 1;
+                        }
+                        if n == 0 || mx < 0.02 { continue; }
+                        let stb = if d.states_ptr != 0 && pidx < 256 && crate::probe::readable(d.states_ptr + pidx, 1) { rb(d.states_ptr + pidx) } else { 0xFF };
+                        let mf = d.mf_flags.get(pidx).copied().unwrap_or(0);
+                        let fl = if d.parts_ptr != 0 && crate::probe::readable(d.parts_ptr + pidx * 0x16, 2) {
+                            std::ptr::read_unaligned((d.parts_ptr + pidx * 0x16) as *const u16)
+                        } else { 0 };
+                        s.push_str(&format!(" p{pidx}[disp={:.1}cm mean=({:+.1},{:+.1},{:+.1}) st={stb:#x} fl={fl:#x} m20=0x{mf:x}]",
+                            mx * 100.0, mean[0] / n as f32 * 100.0, mean[1] / n as f32 * 100.0, mean[2] / n as f32 * 100.0));
+                    }
+                }
+                if !s.is_empty() {
+                    crate::log(&format!("deform state at release ({reason}):{}", s));
+                }
+            }
+        }
     }
 }
 
