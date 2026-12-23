@@ -69,6 +69,15 @@ const PRO_RENDER_PART: [u8; 27] = [
     0x48, 0x81, 0xec, 0x78, 0x01, 0x00, 0x00,
     0x48, 0x8d, 0xac, 0x24, 0x80, 0x00, 0x00, 0x00,
 ];
+/// Render-instance vertex sync in the per-node update 0x2699360 (called from 0x48F230 right after
+/// the container update): the instruction `mov rdx, qword ptr [rbx + 0x140]` at 0x269987E copies the
+/// container work vertices into a temporary stack buffer, compares them with the instance's cached
+/// copy and, when they differ, copies the new vertices into the instance and re-skins the visible
+/// render records (0x1DC1FD0 -> 0x491EC0). Because +0x140 stays clean in the visual pipeline, this
+/// comparison must see our temporary visual buffer instead: the site is redirected to RENDER_BUF_PTR
+/// when rbx is the target container. (7 bytes, one whole instruction.)
+const SITE_RENDER_SYNC: usize = 0x269987E;
+const PRO_RENDER_SYNC: [u8; 7] = [0x48, 0x8b, 0x93, 0x40, 0x01, 0x00, 0x00];
 /// Function entry of 0x52A5E00 (rcx = container): push rbp; push r15; push r14; push r12;
 /// push rsi; push rdi; push rbx (10 bytes, position-independent).
 const PRO_UPDATE_ENTRY: [u8; 10] = [0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x53];
@@ -381,6 +390,12 @@ static ORIG_RENDER_PART: AtomicUsize = AtomicUsize::new(0);
 /// calls whose vertex pointer equals it are redirected) and our temporary visual buffer.
 static RENDER_P140: AtomicUsize = AtomicUsize::new(0);
 static RENDER_BUF_PTR: AtomicUsize = AtomicUsize::new(0);
+static ORIG_RENDER_SYNC: AtomicUsize = AtomicUsize::new(0);
+/// Address right after the displaced instruction at SITE_RENDER_SYNC (0x2699885), for the naked hook.
+static RENDER_SYNC_NEXT: AtomicUsize = AtomicUsize::new(0);
+/// Diagnostics for the render-instance sync hook: site executions and visual-buffer substitutions.
+static RI_CALLS: AtomicU64 = AtomicU64::new(0);
+static RI_HITS: AtomicU64 = AtomicU64::new(0);
 /// Visual suspension heave in metres (signed, sent by Lua in deform_op "susp"), clamped in inject.
 static SUSP_BITS: AtomicU32 = AtomicU32::new(0);
 static ENV_BITS: AtomicU32 = AtomicU32::new(0);
@@ -1831,13 +1846,14 @@ unsafe fn inject_target(container: usize, t0: Instant) {
         return;
     }
     let same_car = st.container == container && st.mesh == mesh && st.parts_ptr == parts && st.vcount == vcount && st.nparts == nparts;
-    let same_layout = same_car && st.p140 == p140 && st.p150 == p150 && st.frame_delta.len() == maxv && st.flagged == st.scan;
+    let same_layout = same_car && st.p140 == p140 && st.p150 == p150 && st.frame_delta.len() == maxv
+        && st.render_buf.len() >= maxv.max(vlimit) && st.flagged == st.scan;
     // +0x140 (work vertices) and +0x150 (mask/copy companion) must be readable; validated only on
     // new/changed layouts (and retried every frame while layout_ok is false).
     let p140_ok = if layout_known && st.p140 == p140 && st.frame_delta.len() == maxv {
         st.layout_ok
     } else {
-        crate::probe::readable(p140, maxv * 0x10)
+        crate::probe::readable(p140, maxv.max(vlimit) * 0x10)
     };
     let p150_ok = if layout_known && st.p150 == p150 && st.frame_delta.len() == maxv {
         st.layout_ok
@@ -1865,7 +1881,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
             st.dumped = false; st.pending = false;
             st.frame_delta = vec![[0.0; 3]; maxv];
             st.last_written = vec![[0.0; 3]; maxv];
-            st.render_buf = vec![[0.0f32; 4]; maxv];
+            st.render_buf = vec![[0.0f32; 4]; maxv.max(vlimit)];
             st.vwt = vec![0.0; maxv]; st.vdir = vec![[0.0; 3]; maxv]; st.vtgt = vec![0.0; maxv]; st.vgrp = vec![0u8; maxv];
             st.flagged.clear();
             st.extra.clear(); st.glass_set = false;
@@ -1880,7 +1896,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
             st.last_force = None;
             st.frame_delta = vec![[0.0; 3]; maxv];
             st.last_written = vec![[0.0; 3]; maxv];
-            st.render_buf = vec![[0.0f32; 4]; maxv];
+            st.render_buf = vec![[0.0f32; 4]; maxv.max(vlimit)];
             st.vwt = vec![0.0; maxv]; st.vdir = vec![[0.0; 3]; maxv]; st.vtgt = vec![0.0; maxv]; st.vgrp = vec![0u8; maxv];
             st.seen = vec![0u32; maxv]; st.touched.clear();
             st.part_mode.clear(); st.part_xf.clear(); st.part_rot.clear();
@@ -2170,7 +2186,7 @@ unsafe fn inject_target(container: usize, t0: Instant) {
             }
         }
         // Start from the game's CLEAN work vertices: +0x140 is never written with our offsets.
-        std::ptr::copy_nonoverlapping(p140 as *const u8, st.render_buf.as_mut_ptr() as *mut u8, maxv * 0x10);
+        std::ptr::copy_nonoverlapping(p140 as *const u8, st.render_buf.as_mut_ptr() as *mut u8, maxv.max(vlimit) * 0x10);
         st.frame_delta.fill([0.0; 3]);
         // Generation stamp: if two flagged parts share a vertex index, the vertex is processed once.
         let mut gen = st.gen.wrapping_add(1);
@@ -2401,12 +2417,14 @@ unsafe fn inject_target(container: usize, t0: Instant) {
         let vq_ms = crate::probe::VQ_NS.swap(0, Ordering::Relaxed) / 1_000_000;
         let mut pm = [0u32; 3];
         for &m in &st.part_mode { pm[(m as usize).min(2)] += 1; }
-        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} g_moved [{},{},{},{}] g_cm [{:.2},{:.2},{:.2},{:.2}] dirty {dirty_n} heal {} off_cm {:.2} dmg_cut {} dmg_fade {} groups {} static {} f4 {f4:#x} f8 {f8} calls {} forces {} p150 {p150:#x} inj_us {inj_us} vq_ms {vq_ms} vq_n {vq_n} flush {} susp_mm {:.1} pm [{},{},{}] fgm {}",
+        let ri_c = RI_CALLS.swap(0, Ordering::Relaxed);
+        let ri_h = RI_HITS.swap(0, Ordering::Relaxed);
+        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} g_moved [{},{},{},{}] g_cm [{:.2},{:.2},{:.2},{:.2}] dirty {dirty_n} heal {} off_cm {:.2} dmg_cut {} dmg_fade {} groups {} static {} f4 {f4:#x} f8 {f8} calls {} forces {} p150 {p150:#x} inj_us {inj_us} vq_ms {vq_ms} vq_n {vq_n} flush {} susp_mm {:.1} ri {}/{} pm [{},{},{}] fgm {}",
             st.ox[0], st.ox[1], st.ox[2], st.ox[3], sat[0], sat[1], sat[2], sat[3], max_a * 100.0,
             st.moved_g[0], st.moved_g[1], st.moved_g[2], st.moved_g[3],
             st.max_g[0] * 100.0, st.max_g[1] * 100.0, st.max_g[2] * 100.0, st.max_g[3] * 100.0,
             heal_n, max_off * 100.0, st.cut_v, st.fade_v, st.groups, st.static_parts, st.calls, st.forces,
-            st.flush_left, susp_z * 1000.0, pm[0], pm[1], pm[2], if fg_on { 1 } else { 0 });
+            st.flush_left, susp_z * 1000.0, ri_c, ri_h, pm[0], pm[1], pm[2], if fg_on { 1 } else { 0 });
         if st.last_msg != msg {
             st.last_log = Instant::now();
             st.last_msg = msg.clone();
@@ -2812,6 +2830,44 @@ unsafe extern "system" fn render_part_entry() {
     );
 }
 
+/// Render-instance vertex sync hook at SITE_RENDER_SYNC (0x269987E): when rbx is the target
+/// container and the visual buffer is published, rdx is set to RENDER_BUF_PTR instead of the
+/// (clean) +0x140 work array; otherwise the displaced instruction runs through ORIG_RENDER_SYNC.
+/// Only r10/r11 (caller-saved scratch, not live across this site) are used.
+#[unsafe(naked)]
+unsafe extern "system" fn render_sync_src() {
+    core::arch::naked_asm!(
+        "lea r11, [rip + {calls}]",
+        "inc qword ptr [r11]",
+        "lea r11, [rip + {target}]",
+        "cmp qword ptr [r11], rbx",
+        "jne 1f",
+        "lea r11, [rip + {p140}]",
+        "mov r11, qword ptr [r11]",
+        "cmp r11, qword ptr [rbx + 0x140]",
+        "jne 1f",
+        "lea r10, [rip + {buf}]",
+        "mov r10, qword ptr [r10]",
+        "test r10, r10",
+        "jz 1f",
+        "mov rdx, r10",
+        "lea r10, [rip + {hits}]",
+        "inc qword ptr [r10]",
+        "lea r10, [rip + {next}]",
+        "jmp qword ptr [r10]",
+        "1:",
+        "lea r10, [rip + {orig}]",
+        "jmp qword ptr [r10]",
+        calls = sym RI_CALLS,
+        target = sym TARGET_CONT,
+        p140 = sym RENDER_P140,
+        buf = sym RENDER_BUF_PTR,
+        hits = sym RI_HITS,
+        next = sym RENDER_SYNC_NEXT,
+        orig = sym ORIG_RENDER_SYNC,
+    );
+}
+
 /// Mid-function thunk for 0x52A5E00+0x1B4: rsi = container. Calls the inject work and tail-jumps to
 /// the displaced prologue (add rsp,0x20; cmp [rsi+0xf4],0) + the rest of the game function.
 #[unsafe(naked)]
@@ -2867,12 +2923,23 @@ pub unsafe fn install(image: usize) -> Result<(), String> {
         crate::log(&format!("deform: render part hook 0x491EC0 failed ({e}); rolled back {n} hook(s)"));
         return Err(e);
     }
+    // Render-instance sync hook (0x269987E): the visible render instances compare their cached vertex
+    // copy with +0x140 and re-skin only on a difference; with +0x140 clean they must compare against
+    // our visual buffer instead (it is copied into the instance and skinned by the normal render path).
+    let sync_site = image + SITE_RENDER_SYNC;
+    RENDER_SYNC_NEXT.store(sync_site + PRO_RENDER_SYNC.len(), Ordering::SeqCst);
+    if let Err(e) = hook::detour(&mut at, sync_site, &PRO_RENDER_SYNC,
+        render_sync_src as *const () as usize, false, &ORIG_RENDER_SYNC, &PATCHES) {
+        let n = hook::undo_detours(&PATCHES);
+        crate::log(&format!("deform: render sync hook 0x269987E failed ({e}); rolled back {n} hook(s)"));
+        return Err(e);
+    }
     let up = crate::source::config_num("deform_upload_ms").filter(|v| v.is_finite() && *v >= 1.0).unwrap_or(40.0) as u64;
     UPLOAD_MS.store(up.clamp(1, 1000), Ordering::Relaxed);
     let fg_fix = crate::source::config_bool("bass_fg_fix", true);
     FG_FIX_ON.store(fg_fix, Ordering::Relaxed);
     INSTALLED.store(true, Ordering::SeqCst);
-    crate::log(&format!("deform: visual pipeline hooks installed at 0x52A5E00 entry / +0x1B4 and render part 0x491EC0 (upload every {up} ms, +0x140 never written), FG profile: {}", if fg_fix { "auto (bass_fg_fix=true)" } else { "off (bass_fg_fix=false)" }));
+    crate::log(&format!("deform: visual pipeline hooks installed at 0x52A5E00 entry / +0x1B4, render part 0x491EC0 and render instance sync 0x269987E (upload every {up} ms, +0x140 never written), FG profile: {}", if fg_fix { "auto (bass_fg_fix=true)" } else { "off (bass_fg_fix=false)" }));
     Ok(())
 }
 
@@ -2893,6 +2960,9 @@ pub fn teardown() {
     // Remove the hooks first (inject before entry, because inject was installed last) and give an
     // in-flight frame time to leave our code; only then clean the state.
     let n = unsafe { hook::undo_detours(&PATCHES) };
+    RENDER_SYNC_NEXT.store(0, Ordering::Release);
+    RI_CALLS.store(0, Ordering::Relaxed);
+    RI_HITS.store(0, Ordering::Relaxed);
     if let Ok(mut guard) = DENT.lock() {
         let st: &mut DentState = &mut guard;
         // A frame caught between inject and strip when the hooks came out: strip its delta best-effort.

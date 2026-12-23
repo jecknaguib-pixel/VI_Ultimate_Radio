@@ -2291,7 +2291,18 @@ local function update_deform(dt: number)
     end
     if type(vise.log) == "function" and hair_ctl.clock - deform_ctl.dbg_t >= 2.0 then
         deform_ctl.dbg_t = hair_ctl.clock
-        vise.log(string.format("deform dbg: active=%s drive=%.2f env=%.2f", tostring(deform_ctl.active), drive, deform_ctl.last_env or 0.0))
+        -- Diagnostic only (read-only native): physical door angles, to tell whether the doors
+        -- swing on their own (game physics/state) or only the panel vertices move.
+        local door_txt = ""
+        if type(vise.native) == "table" and type(vise.native.call) == "function" then
+            local angles: { string } = {}
+            for idx = 0, 3 do
+                local okr, ratio = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO", "h,i32->f32", veh, idx)
+                angles[idx + 1] = if okr and type(ratio) == "number" then string.format("%.2f", ratio) else "?"
+            end
+            door_txt = " doors=" .. table.concat(angles, ",")
+        end
+        vise.log(string.format("deform dbg: active=%s drive=%.2f env=%.2f%s", tostring(deform_ctl.active), drive, deform_ctl.last_env or 0.0, door_txt))
     end
 end
 
