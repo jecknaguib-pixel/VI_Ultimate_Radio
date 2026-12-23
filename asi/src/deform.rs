@@ -91,6 +91,12 @@ const PRO_COLLISION_ENTRY: [u8; 19] = [0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
 const PRO_DAMAGE_SYNC_ENTRY: [u8; 12] = [0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x28];
 /// Prologue of 0x5239BD0: push rbp/r15/r14/r13/r12/rsi/rdi/rbx; sub rsp,0xf8 (19 bytes).
 const PRO_TRANSFORM_ENTRY: [u8; 19] = [0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xf8, 0x00, 0x00, 0x00];
+/// Render-instance sync 0x48F230 (called from 0x52A5B60 right after 0x52A5E00 returns). We hook
+/// its entry to inject the bass/susp delta AFTER the game container update finished (so +0x150
+/// and all damage/record steps stay clean) and BEFORE the renderer reads the vertices.
+/// Prologue: push r15/r14/r13/r12/rsi/rdi/rbp/rbx; sub rsp,0xc8 (19 bytes).
+const FN_RENDER_SYNC: usize = 0x48F230;
+const PRO_RENDER_SYNC_ENTRY: [u8; 19] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xec, 0xc8, 0x00, 0x00, 0x00];
 /// Render node sync 0x2699360 (called from 0x48F230 right after 0x52A5E00 for every render node).
 /// Node type [node+0x78]+0xC: == 1 is the pose-fit branch (calls 0x52A6D60 and writes per-part
 /// pose matrices) and must only see clean +0x140 vertices; any other node uploads the vertex array
@@ -400,6 +406,7 @@ static ORIG_SOLVE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_COLL: AtomicUsize = AtomicUsize::new(0);
 static ORIG_SYNC: AtomicUsize = AtomicUsize::new(0);
 static ORIG_XFORM: AtomicUsize = AtomicUsize::new(0);
+static ORIG_RENDER_SYNC: AtomicUsize = AtomicUsize::new(0);
 static ORIG_RENDER_NODE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_SOFT_COMMIT: AtomicUsize = AtomicUsize::new(0);
 static ORIG_OWNER_UPDATE: AtomicUsize = AtomicUsize::new(0);
@@ -2557,29 +2564,18 @@ unsafe fn inject_target(container: usize, t0: Instant) {
     } else {
         !clean && (changed || st.pub_off <= UPLOAD_DELTA_EPS)
     };
-    let cur_f4 = f4_load(container);
-    let (write_f4, mut pass) = if need_restore {
-        pass_decision(cur_f4, true, interval_ok, true)
-    } else {
-        pass_decision(cur_f4, want_pass, interval_ok, false)
-    };
-    let mut wrote_f4 = false;
-    if write_f4.is_some() {
-        if f4_try_set_ours(container) {
-            wrote_f4 = true;
-            mark_our_f4(container);
-            st.forces = st.forces.wrapping_add(1);
-        } else {
-            // The game set a non-zero bit between our load and the CAS: its pass runs anyway.
-            pass = true;
-        }
-    }
-    if pass { st.last_force = Some(now); st.pub_off = max_off; }
-    st.frame_wrote_f4 = wrote_f4;
-    st.frame_pass = pass;
+    // The delta is injected AFTER 0x52A5E00 (at 0x48F230 entry), so the game's dirty-mask/copy
+    // step never sees it and the committed copy +0x150 stays pure game geometry. Never touch +0xF4.
+    let _ = (need_restore, interval_ok, want_pass, dirty_n, max_off, clean, quiet);
+    let _ = (max_a, moved, heal_n, cut_v, fade_v, mg, xg, blocked_g);
+    st.last_force = Some(now);
+    st.pub_off = max_off;
+    st.frame_wrote_f4 = false;
+    st.frame_pass = false;
     st.frame_quiet = quiet && clean;
     st.prev_max = max_off;
-    update_committed(&mut st.committed_nonzero, &mut st.committed_touched, pass, quiet && clean, max_off, dirty_n);
+    st.committed_nonzero = false;
+    st.committed_touched = 0;
     st.calls = st.calls.wrapping_add(1);
     st.cut_v = st.cut_v.saturating_add(cut_v);
     st.fade_v = st.fade_v.saturating_add(fade_v);
@@ -3108,6 +3104,34 @@ extern "system" fn inject_work(container: usize) {
     }
 }
 
+/// Render-instance sync hook 0x48F230 (called from 0x52A5B60 immediately after 0x52A5E00 has
+/// finished, BEFORE the renderer reads the vertices). The game update 0x52A5E00 ran on clean
+/// +0x140 and left +0x150 clean. Here we inject the bass/susp delta into +0x140 on top of the
+/// freshly updated clean geometry, then let 0x48F230 and the post-update render calls read the
+/// deformed +0x140. The next 0x52A5E00 entry strips it before damage/transform-record/copy steps,
+/// so the game's solver and the committed copy +0x150 never see our delta (no door drift), while
+/// the renderer sees it on every fragment update (standing still and driving).
+extern "system" fn render_sync_hook(owner: usize, a: usize, b: usize, c: usize) {
+    // Resolve the deformation container (owner+0x170 -> object -> +0x118 -> container).
+    let cont = if owner != 0 {
+        let obj = unsafe { rq(owner + 0x170) };
+        if obj != 0 { unsafe { rq(obj + 0x118) } } else { 0 }
+    } else { 0 };
+    if cont != 0 && cont == TARGET_CONT.load(Ordering::Relaxed) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            undo_prev_delta(cont);
+            let t0 = Instant::now();
+            inject_target(cont, t0);
+            finish_frame(cont);
+        }));
+    }
+    let orig = ORIG_RENDER_SYNC.load(Ordering::SeqCst);
+    if orig != 0 {
+        let f: unsafe extern "system" fn(usize, usize, usize, usize) = unsafe { std::mem::transmute(orig) };
+        unsafe { f(owner, a, b, c) };
+    }
+}
+
 /// Fragment update detour (0x52A5B60): read-only telemetry checkpoint after the original returns.
 /// Our delta is still in +0x140 here (1.1.5 pipeline); the watch subtracts it, so any movement
 /// logged as [fragend] was made by 0x48F230 (render-instance pose fitting), 0x14002EB40 (owner
@@ -3160,16 +3184,40 @@ pub unsafe fn install(image: usize) -> Result<(), String> {
     if INSTALLED.load(Ordering::SeqCst) { return Ok(()); }
     IMAGE_BASE.store(image, Ordering::Relaxed);
     let mut at = hook::near_page(image).ok_or("no free page near image")?;
-    // v1.1.2 architecture: ONE hook at 0x490AE0. No entry/inject/fragment/guard/render-node hooks:
-    // those were the source of the invisible-deformation and door-drift regressions.
-    hook::detour(&mut at, image + FN_APPLY_VERTS, &PRO_APPLY_ENTRY,
-        apply_hook as *const () as usize, false, &ORIG_APPLY, &PATCHES)?;
+    // 1. Entry of 0x52A5E00: strip the previous frame's delta before the game's damage /
+    //    transform-record / solver / +0x150-copy pipeline, so all of it works on clean geometry.
+    hook::detour(&mut at, image + FN_CONT_UPDATE, &PRO_UPDATE_ENTRY,
+        entry_hook as *const () as usize, false, &ORIG_ENTRY, &PATCHES)?;
+    // 2. Entry of the render-instance sync 0x48F230 (right after 0x52A5E00 returns): inject the
+    //    new delta into +0x140 before the renderer reads the vertices; it stays there through the
+    //    post-update calls and is stripped at the next 0x52A5E00 entry.
+    hook::detour(&mut at, image + FN_RENDER_SYNC, &PRO_RENDER_SYNC_ENTRY,
+        render_sync_hook as *const () as usize, false, &ORIG_RENDER_SYNC, &PATCHES)?;
+    // 3. Guards for game code that touches +0x140 while our delta is present between 0x48F230 and
+    //    the next 0x52A5E00 entry. They strip/re-apply around each call; the render node hook lets
+    //    the vertex-upload branch see the delta while pose-fit nodes get clean vertices.
+    let guards: [(&str, usize, &[u8], usize, &AtomicUsize); 7] = [
+        ("0x54F43F0", FN_SOLVE_PASS, &PRO_SOLVE_ENTRY, guard_solve as *const () as usize, &ORIG_SOLVE),
+        ("0x238170", FN_COLLISION_HANDLER, &PRO_COLLISION_ENTRY, guard_collision as *const () as usize, &ORIG_COLL),
+        ("0x1C84EA0", FN_DAMAGE_SYNC, &PRO_DAMAGE_SYNC_ENTRY, guard_damage_sync as *const () as usize, &ORIG_SYNC),
+        ("0x5239BD0", FN_TRANSFORM_PASS, &PRO_TRANSFORM_ENTRY, guard_transform as *const () as usize, &ORIG_XFORM),
+        ("0x2699360", FN_RENDER_NODE, &PRO_RENDER_NODE_ENTRY, render_node_hook as *const () as usize, &ORIG_RENDER_NODE),
+        ("0x48EC60", FN_SOFT_COMMIT, &PRO_SOFT_COMMIT_ENTRY, guard_soft_commit as *const () as usize, &ORIG_SOFT_COMMIT),
+        ("0x2EB40", FN_OWNER_UPDATE, &PRO_OWNER_UPDATE_ENTRY, guard_owner_update as *const () as usize, &ORIG_OWNER_UPDATE),
+    ];
+    let mut guards_ok = 0u32;
+    for (name, rva, pro, f, orig) in guards {
+        match hook::detour(&mut at, image + rva, pro, f, false, orig, &PATCHES) {
+            Ok(_) => guards_ok += 1,
+            Err(e) => crate::log(&format!("deform: guard hook not installed at {name} ({e}); the game may absorb the bass flex on that path")),
+        }
+    }
     let up = crate::source::config_num("deform_upload_ms").filter(|v| v.is_finite() && *v >= 1.0).unwrap_or(40.0) as u64;
     UPLOAD_MS.store(up.clamp(1, 1000), Ordering::Relaxed);
     let fg_fix = crate::source::config_bool("bass_fg_fix", true);
     FG_FIX_ON.store(fg_fix, Ordering::Relaxed);
     INSTALLED.store(true, Ordering::SeqCst);
-    crate::log(&format!("deform: vertex hook installed at 0x490AE0 (v1.1.2 core: cur-d_prev after 0x490AE0, upload every {up} ms, geometry weights + safe autofix + FG profile: {})", if fg_fix { "auto (bass_fg_fix=true)" } else { "off (bass_fg_fix=false)" }));
+    crate::log(&format!("deform: hooks installed at 0x52A5E00 entry (strip) and 0x48F230 entry (inject after 0x52A5E00, +0x150 stays clean), +0x140 guards: {guards_ok}/7, FG profile: {}", if fg_fix { "auto (bass_fg_fix=true)" } else { "off (bass_fg_fix=false)" }));
     Ok(())
 }
 
