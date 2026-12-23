@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/version-1.1.4-ff4fb0?style=for-the-badge" alt="Version 1.1.4">
   <img src="https://img.shields.io/badge/6%20%2F%20VI-1.0.2.1-ffb45e?style=for-the-badge" alt="6 / VI build 1.0.2.1">
   <img src="https://img.shields.io/badge/platform-Windows%20x64-27a9ff?style=for-the-badge" alt="Windows x64">
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/jecknaguib-pixel/VI_Ultimate_Radio?style=for-the-badge&color=8b5cf6" alt="MIT License"></a>
+  <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-custom%20%C2%B7%20ask%20first-8b5cf6?style=for-the-badge" alt="VI Ultimate Radio License"></a>
 </p>
 
 One radio station in **6/VI** — **VZLSLVT RADIO** — for Yandex Music, Spotify, Apple Music, Deezer, Tidal, VK Music, Twitch, browsers, local players and custom players, all through one station on the radio wheel. Made by **vzlslvt**.
@@ -150,5 +150,5 @@ Rename `asi/target/x86_64-pc-windows-gnu/release/vi_ultimate_radio.dll` to `vi_u
 
 ## License
 
-- **vzlslvt** — author of VI Ultimate Radio; MIT (`LICENSES/VI-Ultimate-Radio-MIT.txt`).
-- The project uses open-source MIT code by **c4k3ss** (`LICENSE`) and ideas by **MAARRIIK** (`LICENSES/VI-Yandex-Music-Radio-MIT.txt`); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- **vzlslvt** — author of VI Ultimate Radio; the project's own code and assets are under the **VI Ultimate Radio License** ([LICENSE.md](LICENSE.md)): play and share the original freely; forks, modifications and any other use only with the author's written permission and full visible credit (including inside the mod's F8 menu); commercial use only by separate written agreement with the author.
+- The project uses open-source MIT code by **c4k3ss** (`LICENSES/VI-Ultimate-Radio-Base-Engine-MIT.txt`) and ideas by **MAARRIIK** (`LICENSES/VI-Yandex-Music-Radio-MIT.txt`); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

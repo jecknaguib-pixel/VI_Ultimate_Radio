@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/version-1.1.4-ff4fb0?style=for-the-badge" alt="Версия 1.1.4">
   <img src="https://img.shields.io/badge/6%20%2F%20VI-1.0.2.1-ffb45e?style=for-the-badge" alt="6 / VI сборка 1.0.2.1">
   <img src="https://img.shields.io/badge/platform-Windows%20x64-27a9ff?style=for-the-badge" alt="Windows x64">
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/jecknaguib-pixel/VI_Ultimate_Radio?style=for-the-badge&color=8b5cf6" alt="Лицензия MIT"></a>
+  <a href="LICENSE.md"><img src="https://img.shields.io/badge/%D0%BB%D0%B8%D1%86%D0%B5%D0%BD%D0%B7%D0%B8%D1%8F-%D1%81%D0%B2%D0%BE%D1%8F%20%C2%B7%20%D0%BF%D0%BE%20%D1%81%D0%BE%D0%B3%D0%BB%D0%B0%D1%81%D0%BE%D0%B2%D0%B0%D0%BD%D0%B8%D1%8E-8b5cf6?style=for-the-badge" alt="Лицензия VI Ultimate Radio"></a>
 </p>
 
 Одна станция на радио в **6/VI** — **VZLSLVT RADIO** — для Яндекс Музыки, Spotify, Apple Music, Deezer, Tidal, VK Музыки, Twitch, браузеров, локальных и своих плееров; всё через одну станцию на колесе радио. Автор — **vzlslvt**.
@@ -150,5 +150,5 @@ cargo build --release --target x86_64-pc-windows-gnu
 
 ## Лицензия
 
-- **vzlslvt** — автор VI Ultimate Radio; MIT (`LICENSES/VI-Ultimate-Radio-MIT.txt`).
-- Проект использует открытый MIT-код **c4k3ss** (`LICENSE`) и идеи **MAARRIIK** (`LICENSES/VI-Yandex-Music-Radio-MIT.txt`); см. [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- **vzlslvt** — автор VI Ultimate Radio; собственный код и ресурсы проекта — под **лицензией VI Ultimate Radio** ([LICENSE.md](LICENSE.md)): играть и делиться оригиналом можно свободно; форки, изменения и любое другое использование — только с письменного разрешения автора и с полным заметным указанием автора (в том числе в меню F8 самого мода); коммерческое использование — только по отдельной письменной договорённости с автором.
+- Проект использует открытый MIT-код **c4k3ss** (`LICENSES/VI-Ultimate-Radio-Base-Engine-MIT.txt`) и идеи **MAARRIIK** (`LICENSES/VI-Yandex-Music-Radio-MIT.txt`); см. [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
