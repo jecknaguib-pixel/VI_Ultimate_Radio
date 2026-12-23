@@ -98,6 +98,20 @@ const PRO_TRANSFORM_ENTRY: [u8; 19] = [0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
 /// Prologue: push r15/r14/r13/r12/rsi/rdi/rbp/rbx; sub rsp,0xc8 (19 bytes).
 const FN_RENDER_SYNC: usize = 0x48F230;
 const PRO_RENDER_SYNC_ENTRY: [u8; 19] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xec, 0xc8, 0x00, 0x00, 0x00];
+/// Per-fragment deform update 0x52A5B60(fragment): runs 0x52A5E00 (container update) and 0x48F230
+/// (render-instance sync) and the owner/container follow-up. Guarded at both ends: our temporary
+/// +0x140 delta is stripped right after 0x52A5E00 returns (finish_frame) and put back only after
+/// 0x52A5B60 returns, so every game step in between works on the clean vertices while the renderer
+/// still sees the deformed +0x140. Also called by the script-tick driver when the game sleeps the
+/// stationary car's fragment (no updates -> no deformation while standing still).
+/// Prologue: push rbp/r15/r14/r13/r12/rsi/rdi/rbx; sub rsp,0x58 (16 bytes).
+const FN_FRAG_UPDATE: usize = 0x52A5B60;
+const PRO_FRAG_UPDATE: [u8; 16] = [0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x58];
+/// Game script tick (image+0x3DE2550, the per-frame script-thread dispatcher VISE also hooks):
+/// once per game frame, on the game's script thread, drives the target fragment update when the
+/// game has paused it. Prologue: push r15/r14/r13/r12/rsi/rdi/rbp/rbx; sub rsp,0x4d8 (19 bytes).
+const FN_SCRIPT_TICK: usize = 0x3DE2550;
+const PRO_SCRIPT_TICK: [u8; 19] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xec, 0xd8, 0x04, 0x00, 0x00];
 const FN_G15_GET: usize = 0x05049640;
 
 const G15_COUNT: usize = 0x14C;
@@ -371,6 +385,15 @@ static ORIG_COLL: AtomicUsize = AtomicUsize::new(0);
 static ORIG_SYNC: AtomicUsize = AtomicUsize::new(0);
 static ORIG_XFORM: AtomicUsize = AtomicUsize::new(0);
 static ORIG_RENDER_SYNC: AtomicUsize = AtomicUsize::new(0);
+static ORIG_FRAG_UPDATE: AtomicUsize = AtomicUsize::new(0);
+static ORIG_SCRIPT_TICK: AtomicUsize = AtomicUsize::new(0);
+/// Cached fragment pointer of the target container (container+0x250 owner -> +0x170 fragment),
+/// validated once per container with VirtualQuery; 0 until known.
+static FRAG_PTR: AtomicUsize = AtomicUsize::new(0);
+static FRAG_CONT: AtomicUsize = AtomicUsize::new(0);
+/// Time of the last fragment update (seconds, f64 bits) and the game image base for the ticker.
+static LAST_FRAG_BITS: AtomicU64 = AtomicU64::new(0);
+static IMAGE_BASE: AtomicUsize = AtomicUsize::new(0);
 static ENV_BITS: AtomicU32 = AtomicU32::new(0);
 static TARGET_CONT: AtomicUsize = AtomicUsize::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -561,6 +584,8 @@ struct DentState {
     committed_touched: usize,
     /// Frame handoff between inject (0x52A5E00+0x1B4) and the next frame entry strip, both on the game thread.
     pending: bool,
+    /// Our delta was stripped after 0x52A5E00 and must be re-applied when 0x52A5B60 returns.
+    delta_out: bool,
     frame_wrote_f4: bool,
     frame_pass: bool,
     frame_quiet: bool,
@@ -589,7 +614,7 @@ static DENT: LazyLock<Mutex<DentState>> = LazyLock::new(|| Mutex::new(DentState 
     side_dc: 0.0, env_slow: 0.0, sub_slow: 0.0, kick_slow: 0.0, have_time: false, last_call: Instant::now(),
     active: false, dumped: false, last_force: None, calls: 0, forces: 0,
     prev_max: 0.0, committed_nonzero: false, committed_touched: 0,
-    pending: false, frame_wrote_f4: false, frame_pass: false, frame_quiet: false,
+    pending: false, delta_out: false, frame_wrote_f4: false, frame_pass: false, frame_quiet: false,
     last_log: Instant::now() - Duration::from_secs(99), last_msg: String::new(),
     cut_v: 0, fade_v: 0, strip_mismatch: 0, strip_err_mm: 0.0, inj_ns: 0, strip_ns: 0, frame_n: 0, sstrip_n: 0,
 }));
@@ -1880,6 +1905,17 @@ unsafe fn inject_target(container: usize, t0: Instant) {
     }
     st.layout_ok = p140_ok;
     if !st.layout_ok { return; }
+    // Fragment pointer for the stationary ticker: container+0x250 is the owner object whose
+    // +0x170 is the fragment owning this container ([fragment+0x118] == container). Validated
+    // once per container (probe::readable is slow, never in the per-frame path).
+    if FRAG_CONT.load(Ordering::Relaxed) != container {
+        FRAG_CONT.store(container, Ordering::Relaxed);
+        let owner = rq(container + 0x250);
+        let frag = if owner != 0 && crate::probe::readable(owner + 0x170, 8) { rq(owner + 0x170) } else { 0 };
+        let ok = frag != 0 && crate::probe::readable(frag + 0x118, 8) && rq(frag + 0x118) == container;
+        FRAG_PTR.store(if ok { frag } else { 0 }, Ordering::Release);
+    }
+    LAST_FRAG_BITS.store(crate::beat::now_s().to_bits(), Ordering::Relaxed);
     if !st.dumped {
         st.dumped = true;
         crate::log(&format!("deform hook: cont {container:#x} f4 {f4} f8 {f8} vcount {vcount} nparts {nparts} flagged {} static {} maxv {maxv} p140 {p140:#x} p150 {p150:#x} mesh {mesh:#x} parts {parts:#x} | {part_summary}", st.flagged.len(), static_n));
@@ -2527,6 +2563,19 @@ unsafe fn finish_frame(container: usize) {
         st.glass_set = false;
     }
     if st.container != container || !st.pending { return; }
+    // Strip the temporary delta from +0x140 right after 0x52A5E00 returns: everything else in the
+    // fragment update (render-instance pose fitting 0x48F230, owner update 0x14002EB40, container
+    // follow-up 0x48EC60) must only see the clean game vertices. frag_update_hook puts the delta
+    // back when 0x52A5B60 returns, so the renderer still sees the deformed +0x140. On a quiet frame
+    // the delta is gone for good (that is the clean restore).
+    if !st.touched.is_empty() && st.p140 != 0 {
+        let stripped = pending_strip_locked(st);
+        st.delta_out = stripped && !st.frame_quiet;
+    } else {
+        st.pending = false;
+        st.delta_out = false;
+        let _ = PENDING_CONT.compare_exchange(container, 0, Ordering::AcqRel, Ordering::Relaxed);
+    }
     let pass = st.frame_pass;
     let quiet = st.frame_quiet;
     // Our +0xF4 bit (if we set it) stays set through the render commit that runs right after
@@ -2540,16 +2589,10 @@ unsafe fn finish_frame(container: usize) {
             st.committed_nonzero = false;
         }
         st.active = false;
+        st.delta_out = false;
         if !any_envelope() && !st.repair_any {
             let _ = TARGET_CONT.compare_exchange(container, 0, Ordering::AcqRel, Ordering::Relaxed);
         }
-    }
-    // The bass offset stays in +0x140 until the next frame's entry hook: the render commit that runs
-    // after 0x52A5E00 returns reads the deformed working vertices (stripping them here made the
-    // deformation invisible). To keep the game's damage/transform systems off the offset, every
-    // other entry point that reads +0x140 is wrapped with a strip/re-apply guard (see pending_strip).
-    if st.touched.is_empty() {
-        let _ = PENDING_CONT.compare_exchange(container, 0, Ordering::AcqRel, Ordering::Relaxed);
     }
 }
 
@@ -2571,6 +2614,11 @@ fn solver_strip_vertex(cur: [f32; 3], written: [f32; 3], delta: [f32; 3]) -> (Op
 unsafe fn pending_strip() -> bool {
     let mut guard = match DENT.lock() { Ok(g) => g, Err(p) => p.into_inner() };
     let st: &mut DentState = &mut guard;
+    pending_strip_locked(st)
+}
+
+/// Locked body of `pending_strip` (also used by finish_frame while it already holds the lock).
+unsafe fn pending_strip_locked(st: &mut DentState) -> bool {
     if !st.pending || st.touched.is_empty() || st.p140 == 0 { return false; }
     let p140 = st.p140;
     let mut max_err = 0.0f32;
@@ -2605,7 +2653,12 @@ unsafe fn pending_strip() -> bool {
 unsafe fn pending_reapply() {
     let mut guard = match DENT.lock() { Ok(g) => g, Err(p) => p.into_inner() };
     let st: &mut DentState = &mut guard;
-    if st.touched.is_empty() || st.p140 == 0 { return; }
+    let _ = pending_reapply_locked(st);
+}
+
+/// Locked body of `pending_reapply` (also used by frag_update_hook while it holds the lock).
+unsafe fn pending_reapply_locked(st: &mut DentState) -> bool {
+    if st.touched.is_empty() || st.p140 == 0 { return false; }
     let p140 = st.p140;
     for &v in &st.touched {
         if v >= st.frame_delta.len() { continue; }
@@ -2621,6 +2674,7 @@ unsafe fn pending_reapply() {
     st.pending = true;
     let c = st.container;
     PENDING_CONT.store(c, Ordering::Relaxed);
+    true
 }
 
 /// Calls a guarded game function: when our bass delta is pending in +0x140 it is stripped before
@@ -2812,12 +2866,61 @@ extern "system" fn inject_work(container: usize) {
     }
 }
 
+/// Fragment update detour (0x52A5B60): after the original returns, put our stripped delta back into
+/// +0x140 (unless the target was released or the frame went quiet).
+extern "system" fn frag_update_hook(a: usize, b: usize, c: usize, d: usize) {
+    let orig = ORIG_FRAG_UPDATE.load(Ordering::SeqCst);
+    if orig != 0 {
+        let f: unsafe extern "system" fn(usize, usize, usize, usize) = unsafe { std::mem::transmute(orig) };
+        unsafe { f(a, b, c, d) };
+    }
+    if let Ok(mut g) = DENT.lock() {
+        let st: &mut DentState = &mut g;
+        if st.delta_out {
+            st.delta_out = false;
+            if TARGET_CONT.load(Ordering::Relaxed) != 0 {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { pending_reapply_locked(st) }));
+            }
+        }
+    }
+}
+
+/// Per-frame driver (script thread): the game pauses the fragment update of a stationary/sleeping
+/// car, so without this the deformation only worked while moving. Calls 0x52A5B60(fragment) when
+/// the target has not been updated for ~45 ms (the hook chain then runs our inject/strip/guards as
+/// usual); while the game updates the fragment itself this does nothing.
+unsafe fn drive_fragment_if_stale() {
+    if !INSTALLED.load(Ordering::Relaxed) { return; }
+    if TARGET_CONT.load(Ordering::Relaxed) == 0 { return; }
+    let frag = FRAG_PTR.load(Ordering::Relaxed);
+    if frag == 0 { return; }
+    let image = IMAGE_BASE.load(Ordering::Relaxed);
+    if image == 0 { return; }
+    let now = crate::beat::now_s();
+    let last = f64::from_bits(LAST_FRAG_BITS.load(Ordering::Relaxed));
+    if now - last < 0.045 { return; }
+    LAST_FRAG_BITS.store(now.to_bits(), Ordering::Relaxed);
+    let f: unsafe extern "system" fn(usize) = std::mem::transmute(image + FN_FRAG_UPDATE);
+    f(frag);
+}
+
+/// Script tick detour (0x3DE2550, chained in front of VISE's script-thread hook).
+extern "system" fn script_tick_hook(a: usize, b: usize, c: usize, d: usize) {
+    let _ = std::panic::catch_unwind(|| unsafe { drive_fragment_if_stale() });
+    let orig = ORIG_SCRIPT_TICK.load(Ordering::SeqCst);
+    if orig != 0 {
+        let f: unsafe extern "system" fn(usize, usize, usize, usize) = unsafe { std::mem::transmute(orig) };
+        unsafe { f(a, b, c, d) };
+    }
+}
+
 /// Install the two 0x52A5E00 mid-function detours (inject before the +0xF4 check, strip at the common
 /// cleanup after the copy). Both sites are inside one function and use rsi = container; the naked
 /// thunks pass rsi as rcx and tail-jump into the trampolines, so no stack frame of ours is ever live
 /// while game code runs.
 pub unsafe fn install(image: usize) -> Result<(), String> {
     if INSTALLED.load(Ordering::SeqCst) { return Ok(()); }
+    IMAGE_BASE.store(image, Ordering::Relaxed);
     let mut at = hook::near_page(image).ok_or("no free page near image")?;
     let entry_site = image + FN_CONT_UPDATE;
     let inject_site = image + FN_CONT_UPDATE + OFF_UPDATE_INJECT;
@@ -2849,6 +2952,18 @@ pub unsafe fn install(image: usize) -> Result<(), String> {
             Err(e) => crate::log(&format!("deform: guard hook not installed at {name} ({e}); the game may absorb the bass flex on that path")),
         }
     }
+    // Re-apply hook on the fragment update 0x52A5B60 and the stationary driver on the per-frame
+    // script tick. Optional for the main effect; a failure is only logged.
+    match hook::detour(&mut at, image + FN_FRAG_UPDATE, &PRO_FRAG_UPDATE,
+        frag_update_hook as *const () as usize, false, &ORIG_FRAG_UPDATE, &PATCHES) {
+        Ok(_) => crate::log("deform: fragment update hook installed at 0x52A5B60 (delta stripped after 0x52A5E00, reapplied at return)"),
+        Err(e) => crate::log(&format!("deform: fragment update hook 0x52A5B60 failed ({e}); deformation will only update while the game runs the fragment")),
+    }
+    match hook::detour(&mut at, image + FN_SCRIPT_TICK, &PRO_SCRIPT_TICK,
+        script_tick_hook as *const () as usize, false, &ORIG_SCRIPT_TICK, &PATCHES) {
+        Ok(_) => crate::log("deform: script tick hook installed at 0x3DE2550 (drives the fragment update while stationary)"),
+        Err(e) => crate::log(&format!("deform: script tick hook 0x3DE2550 failed ({e}); no stationary driver")),
+    }
     let up = crate::source::config_num("deform_upload_ms").filter(|v| v.is_finite() && *v >= 1.0).unwrap_or(40.0) as u64;
     UPLOAD_MS.store(up.clamp(1, 1000), Ordering::Relaxed);
     let fg_fix = crate::source::config_bool("bass_fg_fix", true);
@@ -2870,6 +2985,10 @@ pub fn teardown() {
     SUSP_BITS.store(0, Ordering::Relaxed);
     ARM_ACTIVE.store(false, Ordering::Relaxed);
     TARGET_CONT.store(0, Ordering::Relaxed);
+    FRAG_PTR.store(0, Ordering::Relaxed);
+    FRAG_CONT.store(0, Ordering::Relaxed);
+    LAST_FRAG_BITS.store(0, Ordering::Relaxed);
+    IMAGE_BASE.store(0, Ordering::Relaxed);
     // Remove the hooks first (inject before entry, because inject was installed last) and give an
     // in-flight frame time to leave our code; only then clean the state.
     let n = unsafe { hook::undo_detours(&PATCHES) };
@@ -2901,7 +3020,7 @@ pub fn teardown() {
         }
         st.glass_set = false; st.extra.clear();
         st.part_mode.clear(); st.part_xf.clear(); st.part_rot.clear(); st.repair_any = false; st.pub_off = 0.0;
-        st.active = false; st.pending = false; st.weights_ready = false; st.frame_wrote_f4 = false;
+        st.active = false; st.pending = false; st.delta_out = false; st.weights_ready = false; st.frame_wrote_f4 = false;
         for d in st.frame_delta.iter_mut() { *d = [0.0; 3]; }
     }
     PENDING_CONT.store(0, Ordering::Relaxed);
