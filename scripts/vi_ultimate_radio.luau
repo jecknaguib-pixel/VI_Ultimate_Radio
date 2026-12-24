@@ -633,7 +633,7 @@ local TR: { [string]: { [string]: string } } = {
         bass_str_up = "stronger shake (max 100%).",
         bass_str_down = "weaker; 0% turns it off.",
         bass_susp = "Suspension, %",
-        bass_susp_d = "Beat-synced body pump. Default: 100% (range 25-200%).",
+        bass_susp_d = "Beat-synced body pump. Default: 100% (range 25-125%).",
         bass_susp_up = "stronger body bounce.",
         bass_susp_down = "weaker; minimum 25% (no separate off).",
         bass_buzz = "Fast buzz, %",
@@ -815,7 +815,7 @@ local TR: { [string]: { [string]: string } } = {
         bass_str_up = "сильнее, до 100%.",
         bass_str_down = "слабее; 0% — выкл.",
         bass_susp = "Подвеска, %",
-        bass_susp_d = "Раскачка кузова в темп (100%, диапазон 25-200%).",
+        bass_susp_d = "Раскачка кузова в темп (100%, диапазон 25-125%).",
         bass_susp_up = "сильнее качает кузов.",
         bass_susp_down = "слабее; минимум 25% (отдельно не отключается).",
         bass_buzz = "Дребезг, %",
@@ -1094,9 +1094,9 @@ local function build_bass_rows(): { any }
         desc = tip_slider(T("bass_str_d"), "85%", T("bass_str_up"), T("bass_str_down")), id = "bass_str" }, on_row(function(v)
         send({ cmd = "set", key = "bass_shake_strength", value = tostring(math.floor(v)) })
     end)))
-    table.insert(rows, UI.slider(T("bass_susp"), { min = 25, max = 200, step = 5, value = math.clamp(state.bass_susp_strength or 100, 25, 200), format = "%d",
+    table.insert(rows, UI.slider(T("bass_susp"), { min = 25, max = 125, step = 5, value = math.clamp(state.bass_susp_strength or 100, 25, 125), format = "%d",
         desc = tip_slider(T("bass_susp_d"), "100%", T("bass_susp_up"), T("bass_susp_down")), id = "bass_susp" }, on_row(function(v)
-        local vv = math.clamp(math.floor(v), 25, 200)
+        local vv = math.clamp(math.floor(v), 25, 125)
         state.bass_susp_strength = vv
         send({ cmd = "set", key = "bass_susp_strength", value = tostring(vv) })
     end)))
@@ -1391,7 +1391,7 @@ local function apply_state(payload: any)
     local bz = tonumber(payload.bass_shake_buzz)
     if bz ~= nil then state.bass_shake_buzz = math.floor(bz) end
     local bsp = tonumber(payload.bass_susp_strength)
-    if bsp ~= nil then state.bass_susp_strength = math.clamp(math.floor(bsp), 25, 200) end
+    if bsp ~= nil then state.bass_susp_strength = math.clamp(math.floor(bsp), 25, 125) end
     local bb = tonumber(payload.bass_boost_db)
     if bb ~= nil then state.bass_boost_db = math.floor(bb) end
     if type(payload.in_car) == "boolean" then state.in_car = payload.in_car end
@@ -1942,7 +1942,7 @@ local function update_body_shake(dt: number)
         wave = math.cos(TAU * bass_shake.bpm_phase)
     end
     -- Never zero: the suspension pump is what keeps a parked car awake for the bass deformation.
-    local susp_mul = math.clamp((state.bass_susp_strength or 100) / 100, 0.25, 2.0)
+    local susp_mul = math.clamp((state.bass_susp_strength or 100) / 100, 0.25, 1.25)
     local accel = math.clamp(0.010 * (TAU * f_bounce) ^ 2, 0.35, 8.0)
     local fz = accel * bass_shake.body_amp * bass_shake.near * wave * susp_mul
     -- Never stronger than the v1.1.5 maximum (8.0): values above 100% boost weak/medium cases, but

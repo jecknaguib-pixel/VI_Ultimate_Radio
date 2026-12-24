@@ -392,7 +392,7 @@ pub fn state_json(title: &str, artist: &str, status: &str) -> String {
         crate::bass::shake_strength(),
         crate::bass::shake_buzz(),
         // Suspension cannot be turned off (minimum 25%): the pump keeps a parked car awake so the game
-        // keeps calling the bass deformation update. Values above 100% boost the bounce (up to 200%).
+        // keeps calling the bass deformation update. Values above 100% boost the bounce (up to 125%).
         crate::source::config_num("bass_susp_strength").filter(|n| n.is_finite()).unwrap_or(100.0).round()
             .clamp(crate::bass::SUSP_MIN_PCT as f64, crate::bass::SUSP_MAX_PCT as f64) as i32,
         crate::bass::boost_db().round() as i32,
