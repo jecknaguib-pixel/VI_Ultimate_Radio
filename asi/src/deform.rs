@@ -381,9 +381,9 @@ struct DentState {
     last_tel: Instant,
     damaged: Vec<usize>,
     bind_ok: bool,
-    last_f70: u8,
     last_damage: Instant,
     last_damaged_log: Instant,
+    pending_dmg: String,
 }
 static DENT: LazyLock<Mutex<DentState>> = LazyLock::new(|| Mutex::new(DentState {
     container: 0, layout_ok: false, last_delta: Vec::new(), vdir: Vec::new(), vwt: Vec::new(), vtgt: Vec::new(), vgrp: Vec::new(), flagged: Vec::new(),
@@ -392,7 +392,7 @@ static DENT: LazyLock<Mutex<DentState>> = LazyLock::new(|| Mutex::new(DentState 
     active: false, moved: 0, dumped: false, f4_orig: 0, f4_forced: false, last_force: None,
     calls: 0, forces: 0, last_log: Instant::now() - Duration::from_secs(99), last_msg: String::new(),
     bind_pos: Vec::new(), beat_prev: 0.0, beat_phase: 0.0, beat_pulse: 0.0, recs_ptr: 0, recs_ok: false,
-    tel_prev: Vec::new(), canary: Vec::new(), last_tel: Instant::now() - Duration::from_secs(99), damaged: Vec::new(), bind_ok: false, last_f70: 0, last_damage: Instant::now() - Duration::from_secs(99), last_damaged_log: Instant::now() - Duration::from_secs(99),
+    tel_prev: Vec::new(), canary: Vec::new(), last_tel: Instant::now() - Duration::from_secs(99), damaged: Vec::new(), bind_ok: false, last_damage: Instant::now() - Duration::from_secs(99), last_damaged_log: Instant::now() - Duration::from_secs(99), pending_dmg: String::new(),
 }));
 /// Minimum interval between forced dirty-mask/upload passes ([container+0xF4]=1). The game's
 /// render-side container update (vtable+0x18) is expensive, so the deformed vertex array is
@@ -869,13 +869,12 @@ unsafe fn refresh_damaged(st: &mut DentState, p140: usize, maxv: usize) {
                 }
             }
         }
+        if !desc.is_empty() { st.pending_dmg.push_str(&desc); }
         if st.last_damaged_log.elapsed() >= Duration::from_secs(1) {
             st.last_damaged_log = Instant::now();
-            if !desc.is_empty() {
-                crate::log(&format!("deform damaged: skip parts{} (thresholds med {:.1}cm / max {:.1}cm; keep 0.8x)", desc, DAMAGE_MED_M * 100.0, DAMAGE_MAX_M * 100.0));
-            } else {
-                crate::log(&format!("deform damaged: now skip parts {:?}", damaged));
-            }
+            let pend = std::mem::take(&mut st.pending_dmg);
+            crate::log(&format!("deform damaged: skip parts{:?}{} (thresholds med {:.1}cm / max {:.1}cm; keep 0.8x)", damaged,
+                if pend.is_empty() { String::new() } else { format!(" new:{pend}") }, DAMAGE_MED_M * 100.0, DAMAGE_MAX_M * 100.0));
         }
         st.damaged = damaged;
     }
@@ -960,16 +959,26 @@ unsafe fn build_weights(st: &mut DentState, p140: usize, maxv: usize, flagged: &
     }
     st.canary.clear();
     if CANARY_ON.load(Ordering::Relaxed) && !st.bind_pos.is_empty() {
-        let mut idx: Vec<usize> = Vec::new();
-        for &(_idx, b, n) in flagged {
+        let mut cand: Vec<(usize, usize)> = Vec::new(); // (vertex, part)
+        for &(idx, b, n) in flagged {
+            if st.damaged.contains(&idx) { continue; }
             for v in b..b + n {
-                if v < st.bind_pos.len() && st.bind_pos[v][2] > 0.30 { idx.push(v); }
+                if v < st.bind_pos.len() && st.bind_pos[v][2] > 0.30 { cand.push((v, idx)); }
             }
         }
-        idx.sort_by(|&a, &b| st.bind_pos[b][2].partial_cmp(&st.bind_pos[a][2]).unwrap_or(std::cmp::Ordering::Equal));
-        idx.dedup();
-        st.canary = idx.into_iter().take(3).collect();
-        crate::log(&format!("deform canary: vertices {:?} (+50 mm z)", st.canary));
+        cand.sort_by(|a, b| st.bind_pos[b.0][2].partial_cmp(&st.bind_pos[a.0][2]).unwrap_or(std::cmp::Ordering::Equal));
+        cand.dedup_by_key(|x| x.0);
+        let picked: Vec<(usize, usize)> = cand.into_iter().take(3).collect();
+        st.canary = picked.iter().map(|x| x.0).collect();
+        let desc: Vec<String> = picked.iter().map(|&(v, part)| {
+            let p = st.bind_pos[v];
+            format!("v{v}@p{part}({:.2},{:.2},{:.2})", p[0], p[1], p[2])
+        }).collect();
+        if picked.len() < 3 {
+            crate::log(&format!("deform canary: WARNING only {} candidate vertices (damaged parts excluded): [{}]", picked.len(), desc.join(" ")));
+        } else {
+            crate::log(&format!("deform canary: ON +50 mm z on [{}]", desc.join(" ")));
+        }
     }
     st.weights_ready = true;
     crate::log(&format!("deform weights: parts {} rigid {} active {} nonzero {}/{} mismatch {} bbox x[{:.2},{:.2}] y[{:.2},{:.2}] z[{:.2},{:.2}] src={}{}",
@@ -1113,8 +1122,9 @@ unsafe fn dent_after_solve(container: usize, ret: usize) {
         st.canary.clear();
         st.damaged.clear();
         st.bind_ok = false;
-        st.last_f70 = 0;
         st.last_damage = Instant::now() - Duration::from_secs(99);
+        st.last_damaged_log = Instant::now() - Duration::from_secs(99);
+        st.pending_dmg.clear();
         st.beat_prev = 0.0; st.beat_phase = 0.0; st.beat_pulse = 0.0;
     }
     if !st.layout_ok { return; }
@@ -1145,10 +1155,7 @@ unsafe fn dent_after_solve(container: usize, ret: usize) {
         st.last_force = None;
     }
     let now = Instant::now();
-    // Damaged-part detection: immediately when the container's damage state ([cont+0x70]) flips,
-    // otherwise four times per second. Independent of the telemetry flag.
-    let f70_now = rb(container + OFF_CONT_F70);
-    st.last_f70 = f70_now;
+    // Damaged-part detection: four times per second, independent of the telemetry flag.
     if st.last_damage.elapsed() >= Duration::from_millis(250) {
         st.last_damage = now;
         refresh_damaged(&mut st, p140, maxv);
@@ -1452,9 +1459,9 @@ unsafe fn telemetry_step(st: &mut DentState, container: usize, nparts: usize, ma
             }
             if n > 0 { bind_mean = sum / n as f32; }
         }
-        if rec_ok && (dsh0 > 0.05 || dsh1 > 0.05 || dq0 > 0.05 || bind_max > 0.3) {
-            let abs0 = (cur[0] * cur[0] + cur[1] * cur[1] + cur[2] * cur[2]).sqrt() * 1000.0;
-            let abs1 = (cur[8] * cur[8] + cur[9] * cur[9] + cur[10] * cur[10]).sqrt() * 1000.0;
+        let abs0 = (cur[0] * cur[0] + cur[1] * cur[1] + cur[2] * cur[2]).sqrt() * 1000.0;
+        let abs1 = (cur[8] * cur[8] + cur[9] * cur[9] + cur[10] * cur[10]).sqrt() * 1000.0;
+        if rec_ok && (dsh0 > 0.05 || dsh1 > 0.05 || dq0 > 0.05 || bind_max > 0.3 || abs0 > 0.3 || abs1 > 0.3 || (CANARY_ON.load(Ordering::Relaxed) && p == 0)) {
             items.push_str(&format!(" p{}[sh0 {:.2} q0 {:.2} sh1 {:.2} q1 {:.2} abs {:.1}/{:.1}mm bind {:.1}/{:.1}]", p, dsh0, dq0, dsh1, dq1, abs0, abs1, bind_max, bind_mean));
         }
     }
