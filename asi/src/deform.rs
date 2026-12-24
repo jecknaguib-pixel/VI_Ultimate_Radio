@@ -288,6 +288,23 @@ pub fn send_parts() {
 
 static PATCHES: Mutex<Vec<(usize, Vec<u8>, Vec<u8>)>> = Mutex::new(Vec::new());
 static ORIG_APPLY: AtomicUsize = AtomicUsize::new(0);
+static ORIG_UPD_ENTRY: AtomicUsize = AtomicUsize::new(0);
+static ORIG_UPD_INJECT: AtomicUsize = AtomicUsize::new(0);
+static ORIG_G_SOLVE: AtomicUsize = AtomicUsize::new(0);
+static ORIG_G_COLL: AtomicUsize = AtomicUsize::new(0);
+static ORIG_G_SYNC: AtomicUsize = AtomicUsize::new(0);
+static ORIG_G_XFORM: AtomicUsize = AtomicUsize::new(0);
+static ORIG_G_SNAP: AtomicUsize = AtomicUsize::new(0);
+static ORIG_G_DEFOPS: AtomicUsize = AtomicUsize::new(0);
+static PENDING_CONT: AtomicUsize = AtomicUsize::new(0);
+static OWNER_TID: AtomicU32 = AtomicU32::new(0);
+static GUARD_OFF_THREAD: AtomicU64 = AtomicU64::new(0);
+static SPD_BITS: AtomicU32 = AtomicU32::new(0);
+
+#[link(name = "kernel32")]
+extern "system" { fn GetCurrentThreadId() -> u32; }
+#[inline]
+fn current_tid() -> u32 { unsafe { GetCurrentThreadId() } }
 static ENV_BITS: AtomicU32 = AtomicU32::new(0);
 static TARGET_CONT: AtomicUsize = AtomicUsize::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -338,6 +355,11 @@ struct DentState {
     container: usize,
     layout_ok: bool,
     last_delta: Vec<[f32; 3]>,
+    last_written: Vec<[f32; 3]>,
+    p140: usize,
+    p140_ok: bool,
+    applied: bool,
+    committed_delta: bool,
     vdir: Vec<[f32; 3]>,
     vwt: Vec<f32>,
     vtgt: Vec<f32>,
@@ -386,7 +408,7 @@ struct DentState {
     pending_dmg: String,
 }
 static DENT: LazyLock<Mutex<DentState>> = LazyLock::new(|| Mutex::new(DentState {
-    container: 0, layout_ok: false, last_delta: Vec::new(), vdir: Vec::new(), vwt: Vec::new(), vtgt: Vec::new(), vgrp: Vec::new(), flagged: Vec::new(),
+    container: 0, layout_ok: false, last_delta: Vec::new(), last_written: Vec::new(), p140: 0, p140_ok: false, applied: false, committed_delta: false, vdir: Vec::new(), vwt: Vec::new(), vtgt: Vec::new(), vgrp: Vec::new(), flagged: Vec::new(),
     weights_ready: false, groups: 0, static_parts: 0, calib: [GroupCalib::default(); 4], owner_image: 0, owner_veh: 0, owner_c01: 0, moved_g: [0; 4], max_g: [0.0; 4], dead_t: [0.0; 4],
     ox: [0.0; 4], ov: [0.0; 4], env_slow: 0.0, sub_slow: 0.0, kick_slow: 0.0, have_time: false, last_call: Instant::now(),
     active: false, moved: 0, dumped: false, f4_orig: 0, f4_forced: false, last_force: None,
@@ -1281,42 +1303,192 @@ unsafe fn build_weights(st: &mut DentState, p140: usize, maxv: usize, flagged: &
 /// Removes our per-vertex delta from the container's working array (+0x140). Called when the target
 /// container changes and on teardown, so an old car never keeps a dent (and the vertices are never
 /// stripped twice).
-unsafe fn strip_delta(st: &mut DentState) {
-    let cont = st.container;
-    // Only touch the old container while it still belongs to the same vehicle: a freed container
-    // address may have been reused by another allocation.
-    let owner_ok = if st.owner_image != 0 && st.owner_c01 != 0 { still_same_c01(st.owner_image, st.owner_c01) } else { true };
-    if cont != 0 && owner_ok && st.layout_ok && !st.last_delta.is_empty() && crate::probe::readable(cont, OFF_CONT_VERT_DONE + 8) {
-        let p140 = rq(cont + OFF_CONT_VERT_WORK);
-        if p140 != 0 && crate::probe::readable(p140, st.last_delta.len() * 0x10) {
-            for (v, d) in st.last_delta.iter_mut().enumerate() {
-                if d[0] != 0.0 || d[1] != 0.0 || d[2] != 0.0 {
-                    let p = p140 + v * 0x10;
-                    let cur = read_v3(p);
-                    if cur[0].is_finite() && cur[1].is_finite() && cur[2].is_finite() {
-                        write_v3(p, [cur[0] - d[0], cur[1] - d[1], cur[2] - d[2]]);
-                    }
-                    *d = [0.0; 3];
-                }
-            }
-        }
+// ---------------------------------------------------------------------------------------------
+// Visibility handoff: 0x52A5E00 entry strip + injection after 0x490AE0 (before f4 check),
+// delta kept in +0x140 through the render commit, guards around external +0x140 readers.
+// ---------------------------------------------------------------------------------------------
+const STRIP_TOL_MM: f32 = 0.5;
+
+#[inline]
+unsafe fn f4_set_bit0(container: usize) {
+    if container != 0 {
+        (*( (container + OFF_CONT_F4) as *const AtomicU32)).fetch_or(1, Ordering::AcqRel);
     }
-    for d in st.last_delta.iter_mut() { *d = [0.0; 3]; }
-    st.active = false;
-    st.ox = [0.0; 4]; st.ov = [0.0; 4]; st.env_slow = 0.0; st.sub_slow = 0.0; st.kick_slow = 0.0;
-    if st.f4_forced && cont != 0 && crate::probe::readable(cont + OFF_CONT_F4, 4) {
-        std::ptr::write_volatile((cont + OFF_CONT_F4) as *mut u32, st.f4_orig);
+}
+#[inline]
+unsafe fn f4_clear_bit0(container: usize) {
+    if container != 0 {
+        (*( (container + OFF_CONT_F4) as *const AtomicU32)).fetch_and(!1, Ordering::AcqRel);
     }
-    st.f4_forced = false;
-    st.owner_image = 0; st.owner_veh = 0; st.owner_c01 = 0;
-    if TARGET_CONT.load(Ordering::Relaxed) == cont { TARGET_CONT.store(0, Ordering::Relaxed); }
+}
+#[inline]
+unsafe fn f4_clear_bit0_checked(container: usize) {
+    if container != 0 && crate::probe::readable(container + OFF_CONT_F4, 4) { f4_clear_bit0(container); }
 }
 
-/// Runs on the game thread right after 0x490AE0(container, ...) transformed [container+0x140].
-/// No VirtualQuery / allocation in this hot path: the container is the target resolved by op_cmd and
-/// its mesh/parts/vertex pointers are validated once per layout (VirtualQuery costs milliseconds in
-/// this process).
-unsafe fn dent_after_solve(container: usize, ret: usize) {
+/// Re-read container+0x140 after a game function or before entry strip; only validate with
+/// probe::readable when the pointer actually changed (or was not validated yet).
+unsafe fn refresh_p140_locked(st: &mut DentState, container: usize) {
+    if container == 0 { return; }
+    let p = rq(container + OFF_CONT_VERT_WORK);
+    if p != st.p140 || !st.p140_ok {
+        st.p140 = p;
+        let maxv = st.last_delta.len();
+        st.p140_ok = p != 0 && maxv > 0 && crate::probe::readable(p, maxv * 0x10);
+        if !st.p140_ok { st.layout_ok = false; }
+    }
+}
+
+/// Remove our applied delta from [st.container+0x140]. A vertex whose value differs from what we
+/// wrote (the game changed it) drops its delta instead of being subtracted twice. `keep` keeps the
+/// surviving delta records for guard re-apply; entry strip clears them.
+unsafe fn strip_locked(st: &mut DentState, keep: bool) -> usize {
+    if !st.applied { return 0; }
+    st.applied = false;
+    let maxv = st.last_delta.len();
+    let mut stripped = 0usize;
+    let p140 = st.p140;
+    if st.p140_ok && p140 != 0 && maxv > 0 {
+        for v in 0..maxv {
+            let d = st.last_delta[v];
+            if d[0] == 0.0 && d[1] == 0.0 && d[2] == 0.0 { continue; }
+            let p = p140 + v * 0x10;
+            let cur = read_v3(p);
+            let w = if v < st.last_written.len() { st.last_written[v] } else { [0.0; 3] };
+            if cur[0].is_finite() && cur[1].is_finite() && cur[2].is_finite() && w[0].is_finite() && dist3_mm(&cur, &w) <= STRIP_TOL_MM {
+                write_v3(p, [cur[0] - d[0], cur[1] - d[1], cur[2] - d[2]]);
+                stripped += 1;
+            } else {
+                st.last_delta[v] = [0.0; 3];
+                if v < st.last_written.len() { st.last_written[v] = [0.0; 3]; }
+            }
+        }
+    } else {
+        for d in st.last_delta.iter_mut() { *d = [0.0; 3]; }
+        for d in st.last_written.iter_mut() { *d = [0.0; 3]; }
+    }
+    if !keep {
+        for d in st.last_delta.iter_mut() { *d = [0.0; 3]; }
+        for d in st.last_written.iter_mut() { *d = [0.0; 3]; }
+    }
+    stripped
+}
+
+unsafe fn reapply_locked(st: &mut DentState) {
+    if st.applied { return; }
+    let maxv = st.last_delta.len();
+    let p140 = st.p140;
+    if !st.p140_ok || p140 == 0 || maxv == 0 { PENDING_CONT.store(0, Ordering::Relaxed); return; }
+    let mut any = false;
+    for v in 0..maxv {
+        let d = st.last_delta[v];
+        if d[0] == 0.0 && d[1] == 0.0 && d[2] == 0.0 { continue; }
+        let p = p140 + v * 0x10;
+        let cur = read_v3(p);
+        if cur[0].is_finite() && cur[1].is_finite() && cur[2].is_finite() {
+            let w = [cur[0] + d[0], cur[1] + d[1], cur[2] + d[2]];
+            if w[0].is_finite() && w[1].is_finite() && w[2].is_finite() {
+                write_v3(p, w);
+                if v < st.last_written.len() { st.last_written[v] = w; }
+                any = true;
+            } else { st.last_delta[v] = [0.0; 3]; }
+        } else { st.last_delta[v] = [0.0; 3]; }
+    }
+    st.applied = any;
+    if any { PENDING_CONT.store(st.container, Ordering::Relaxed); } else { PENDING_CONT.store(0, Ordering::Relaxed); }
+}
+
+unsafe fn guard_strip(container: usize) -> bool {
+    if PENDING_CONT.load(Ordering::Relaxed) == 0 { return false; }
+    let mut st = match DENT.lock() { Ok(g) => g, Err(p) => p.into_inner() };
+    if !st.applied { return false; }
+    refresh_p140_locked(&mut st, container);
+    let _ = strip_locked(&mut st, true);
+    true
+}
+
+unsafe fn guard_reapply(container: usize) {
+    if PENDING_CONT.load(Ordering::Relaxed) == 0 { return; }
+    let mut st = match DENT.lock() { Ok(g) => g, Err(p) => p.into_inner() };
+    // 0x1C850F0 (and any other guarded writer) may recreate container+0x140; re-read and
+    // re-validate the pointer before adding our delta back.
+    refresh_p140_locked(&mut st, container);
+    reapply_locked(&mut st);
+}
+
+unsafe fn guard_call(orig: &AtomicUsize, a: usize, b: usize, c: usize, d: usize) {
+    // Only the target container's own +0x140 delta may be stripped; foreign containers and calls
+    // from non-owner threads go straight to the original with zero locking/overhead.
+    let target_pending = a != 0 && PENDING_CONT.load(Ordering::Relaxed) == a;
+    let owner = OWNER_TID.load(Ordering::Relaxed);
+    if target_pending && owner != 0 && current_tid() != owner { GUARD_OFF_THREAD.fetch_add(1, Ordering::Relaxed); }
+    let relevant = target_pending && (owner == 0 || current_tid() == owner);
+    let stripped = if relevant { guard_strip(a) } else { false };
+    let op = orig.load(Ordering::SeqCst);
+    if op != 0 {
+        let f: unsafe extern "system" fn(usize, usize, usize, usize) = std::mem::transmute(op);
+        f(a, b, c, d);
+    }
+    if stripped { guard_reapply(a); }
+}
+
+extern "system" fn guard_solve(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_SOLVE, a, b, c, d) } }
+extern "system" fn guard_collision(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_COLL, a, b, c, d) } }
+extern "system" fn guard_damage_sync(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_SYNC, a, b, c, d) } }
+extern "system" fn guard_transform(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_XFORM, a, b, c, d) } }
+extern "system" fn guard_snapshot(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_SNAP, a, b, c, d) } }
+extern "system" fn guard_defops(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_DEFOPS, a, b, c, d) } }
+
+/// 0x52A5E00 entry (rcx=container): strip the previous frame's delta before the game's damage,
+/// pose-fit and 0x490AE0 steps, clear our +0xF4 bit0 (never the game's bit2), then run original.
+extern "system" fn entry_hook(container: usize, a2: usize, a3: usize, a4: usize) {
+    unsafe {
+        if container != 0 && (TARGET_CONT.load(Ordering::Relaxed) == container || PENDING_CONT.load(Ordering::Relaxed) == container) {
+            OWNER_TID.store(current_tid(), Ordering::Relaxed);
+            let mut st = match DENT.lock() { Ok(g) => g, Err(p) => p.into_inner() };
+            if st.container == container || PENDING_CONT.load(Ordering::Relaxed) == container {
+                refresh_p140_locked(&mut st, container);
+                let _ = strip_locked(&mut st, false);
+                st.applied = false;
+                PENDING_CONT.store(0, Ordering::Relaxed);
+                f4_clear_bit0_checked(container);
+            }
+        }
+        let op = ORIG_UPD_ENTRY.load(Ordering::SeqCst);
+        if op != 0 {
+            let f: unsafe extern "system" fn(usize, usize, usize, usize) = std::mem::transmute(op);
+            f(container, a2, a3, a4);
+        }
+    }
+}
+
+/// Shown at 0x52A5E00+0x1B8 (the `cmp dword [rsi+0xf4],0` instruction) after 0x490AE0 returned:
+/// inject the new bass delta into the clean base, set our +0xF4 bit0 when an upload pass is due,
+/// then execute the displaced cmp and continue into the game's f4 branch.
+extern "system" fn inject_work(container: usize) {
+    if container == 0 || container != TARGET_CONT.load(Ordering::Relaxed) { return; }
+    OWNER_TID.store(current_tid(), Ordering::Relaxed);
+    let _ = std::panic::catch_unwind(|| unsafe { inject_at_update(container) });
+}
+
+#[unsafe(naked)]
+unsafe extern "system" fn inject_cmp_thunk() {
+    core::arch::naked_asm!(
+        "sub rsp, 0x20",
+        "mov rcx, rsi",
+        "call {work}",
+        "add rsp, 0x20",
+        "lea rax, [rip + {orig}]",
+        "jmp qword ptr [rax]",
+        work = sym inject_work,
+        orig = sym ORIG_UPD_INJECT,
+    );
+}
+
+/// Runs inside 0x52A5E00 after 0x490AE0 transformed the clean +0x140 (previous delta was stripped
+/// at entry). Writes base+nd into +0x140, keeps it through the render commit, and forces one
+/// dirty-mask/vtable/copy pass every UPLOAD_MS via +0xF4 bit0.
+unsafe fn inject_at_update(container: usize) {
     let mut env = f32::from_bits(ENV_BITS.load(Ordering::Relaxed)).clamp(0.0, 1.0);
     let mut punch = f32::from_bits(PUNCH_BITS.load(Ordering::Relaxed)).clamp(0.0, 1.0);
     let mut sub = f32::from_bits(SUB_BITS.load(Ordering::Relaxed)).clamp(0.0, 1.0);
@@ -1329,14 +1501,6 @@ unsafe fn dent_after_solve(container: usize, ret: usize) {
     let target = TARGET_CONT.load(Ordering::Relaxed);
     let mut st = match DENT.lock() { Ok(g) => g, Err(p) => p.into_inner() };
     if !(target == container || (st.active && st.container == container)) { return; }
-    let off = ret.wrapping_sub(IMAGE_BASE.load(Ordering::Relaxed));
-    match off {
-        0x52A5FB4 => { CALL_R1.fetch_add(1, Ordering::Relaxed); }
-        0x5239E77 => { CALL_R2.fetch_add(1, Ordering::Relaxed); }
-        0x54F46D6 => { CALL_R3.fetch_add(1, Ordering::Relaxed); }
-        _ => { CALL_RO.fetch_add(1, Ordering::Relaxed); }
-    }
-    // envelope timeout: if Lua stops sending deform_op (station off, menu, vehicle gone), release
     if !st.active && env <= 0.0005 && punch <= 0.0005 && sub <= 0.0005 && kick <= 0.0005 && click <= 0.0005 && beat <= 0.0005 { return; }
     let last_op = f64::from_bits(LAST_OP_BITS.load(Ordering::Relaxed));
     if crate::beat::now_s() - last_op > 0.15 { env = 0.0; punch = 0.0; sub = 0.0; kick = 0.0; click = 0.0; beat = 0.0; }
@@ -1348,9 +1512,9 @@ unsafe fn dent_after_solve(container: usize, ret: usize) {
     let f8 = rd(container + OFF_CONT_F8);
     let vcount = rd(container + 0x14C);
     let nparts = rd(container + OFF_CONT_PART_COUNT) as usize;
-    if mesh == 0 || p140 == 0 || nparts == 0 || nparts > 4096 { return; }
+    if mesh == 0 || p140 == 0 || nparts == 0 || nparts > 4096 { PENDING_CONT.store(0, Ordering::Relaxed); return; }
     let parts = rq(mesh + 0x30);
-    if parts == 0 { return; }
+    if parts == 0 { PENDING_CONT.store(0, Ordering::Relaxed); return; }
     let vlimit = (vcount as usize).min(200_000);
     let mut flagged: Vec<(usize, usize, usize)> = Vec::with_capacity(nparts.min(64));
     let mut static_n = 0usize;
@@ -1378,16 +1542,22 @@ unsafe fn dent_after_solve(container: usize, ret: usize) {
             st.dumped = true;
             crate::log(&format!("deform hook: cont {container:#x} no flagged parts (nparts {nparts}, f4 {f4}, p140 {p140:#x}, p150 {p150:#x}, vcount {vcount}, mesh {mesh:#x}, parts {parts:#x}, {part_summary})"));
         }
+        st.applied = false; PENDING_CONT.store(0, Ordering::Relaxed);
         return;
     }
-    if maxv == 0 { return; }
+    if maxv == 0 { PENDING_CONT.store(0, Ordering::Relaxed); return; }
     let relayout = st.container != container || st.last_delta.len() != maxv || st.flagged != flagged;
     if relayout {
-        // an old car keeps its last delta forever unless we remove it before switching/relayout
-        let dirty = st.last_delta.iter().any(|d| d[0] != 0.0 || d[1] != 0.0 || d[2] != 0.0);
-        if st.container != 0 && (st.container != container || dirty) { strip_delta(&mut st); }
+        if st.applied { let _ = strip_locked(&mut st, false); }
         st.container = container;
+        let p140_ok = crate::probe::readable(p140, maxv * 0x10);
+        st.p140 = p140;
+        st.p140_ok = p140_ok;
         st.last_delta = vec![[0.0f32; 3]; maxv];
+        st.last_written = vec![[0.0f32; 3]; maxv];
+        st.applied = false;
+        st.committed_delta = false;
+        PENDING_CONT.store(0, Ordering::Relaxed);
         st.vwt = vec![0.0f32; maxv];
         st.vdir = vec![[0.0f32; 3]; maxv];
         st.vtgt = vec![0.0f32; maxv];
@@ -1405,7 +1575,7 @@ unsafe fn dent_after_solve(container: usize, ret: usize) {
         st.f4_forced = false;
         st.f4_orig = f4;
         st.last_force = None;
-        st.layout_ok = crate::probe::readable(parts, nparts * 0x16) && crate::probe::readable(p140, maxv * 0x10);
+        st.layout_ok = crate::probe::readable(parts, nparts * 0x16) && p140_ok;
         let recs = rq(container + OFF_CONT_RECORDS);
         st.recs_ptr = recs;
         st.recs_ok = recs != 0 && crate::probe::readable(recs, nparts * 0x80);
@@ -1418,8 +1588,12 @@ unsafe fn dent_after_solve(container: usize, ret: usize) {
         st.last_damaged_log = Instant::now() - Duration::from_secs(99);
         st.pending_dmg.clear();
         st.beat_prev = 0.0; st.beat_phase = 0.0; st.beat_pulse = 0.0;
+    } else if st.p140 != p140 || !st.p140_ok {
+        st.p140 = p140;
+        st.p140_ok = crate::probe::readable(p140, maxv * 0x10);
+        if !st.p140_ok { st.layout_ok = false; }
     }
-    if !st.layout_ok { return; }
+    if !st.layout_ok || !st.p140_ok { PENDING_CONT.store(0, Ordering::Relaxed); return; }
     if !st.dumped {
         st.dumped = true;
         crate::log(&format!("deform hook: cont {container:#x} f4 {f4} f8 {f8} vcount {vcount} nparts {nparts} flagged {} static {} maxv {maxv} p140 {p140:#x} p150 {p150:#x} mesh {mesh:#x} parts {parts:#x} | {part_summary}", flagged.len(), static_n));
@@ -1430,42 +1604,27 @@ unsafe fn dent_after_solve(container: usize, ret: usize) {
             st.last_log = Instant::now(); st.last_msg = msg.clone();
             crate::log(&msg);
         }
+        PENDING_CONT.store(0, Ordering::Relaxed);
         return;
     }
-    // (Re)build the weights when a new activation starts.
-    if !st.active && (env > 0.0005 || punch > 0.0005 || sub > 0.0005 || kick > 0.0005 || click > 0.0005 || beat > 0.0005 || susp_raw.abs() > 0.0005) {
-        if !st.weights_ready {
-            if !build_weights(&mut st, p140, maxv, &flagged, &static_n, mesh) {
-                // No usable weights (too few vertices / not ready): do not arm the hook.
-                st.active = false;
-                return;
-            }
+    let any_env = env > 0.0005 || punch > 0.0005 || sub > 0.0005 || kick > 0.0005 || click > 0.0005 || beat > 0.0005 || susp_raw.abs() > 0.0005;
+    if (st.active || any_env) && !st.weights_ready {
+        if !build_weights(&mut st, p140, maxv, &flagged, &static_n, mesh) {
+            st.active = false;
+            PENDING_CONT.store(0, Ordering::Relaxed);
+            return;
         }
+    }
+    if !st.active && any_env {
         st.active = true;
         st.have_time = false;
         st.ox = [0.0; 4]; st.ov = [0.0; 4]; st.env_slow = env; st.sub_slow = sub; st.kick_slow = kick;
         st.last_force = None;
     }
     let now = Instant::now();
-    // Damaged-part skip (off by default): four checks per second, independent of telemetry.
     if DAMAGE_SKIP_ON.load(Ordering::Relaxed) && st.last_damage.elapsed() >= Duration::from_millis(250) {
         st.last_damage = now;
         refresh_damaged(&mut st, p140, maxv);
-    }
-    // Publish the deformed array to the render side only at the configured rate: forcing
-    // [container+0xF4]=1 makes the game build a dirty mask and run its container update
-    // (vtable+0x18) right after 0x490AE0 returns. On skipped calls f4 is left 0 so the
-    // game keeps the previous committed copy (+0x150); the next forced call uploads everything.
-    let interval = Duration::from_millis(UPLOAD_MS.load(Ordering::Relaxed).max(1));
-    let force_now = match st.last_force { None => true, Some(t) => now.duration_since(t) >= interval };
-    if force_now { st.last_force = Some(now); }
-    let cur_f4 = rd(container + OFF_CONT_F4);
-    if force_now {
-        if !st.f4_forced { st.f4_orig = cur_f4; st.f4_forced = true; }
-        if cur_f4 != 1 { std::ptr::write_volatile((container + OFF_CONT_F4) as *mut u32, 1); }
-        st.forces = st.forces.wrapping_add(1);
-    } else if st.f4_forced && cur_f4 == 1 {
-        std::ptr::write_volatile((container + OFF_CONT_F4) as *mut u32, 0);
     }
     let dt = if st.have_time { now.duration_since(st.last_call).as_secs_f32().clamp(0.0, 0.2) } else { 0.016 };
     st.last_call = now;
@@ -1482,14 +1641,6 @@ unsafe fn dent_after_solve(container: usize, ret: usize) {
         beat = beat.max(pulse);
     }
     let susp_z = if susp_raw.is_finite() { susp_raw.clamp(-0.05, 0.05) } else { 0.0 };
-    // Four response groups, each its own modal oscillator driven by a different part of the new
-    // multi-band analysis: the roof answers slow sub-bass swells and the beat pulse, the bonnet / boot
-    // mix swells, kick hits and the beat, the doors / wings follow the kick band and its onsets, and
-    // the bumpers rattle with the click/onset transient. High-passed envelopes make the panels
-    // oscillate around the rest shape.
-    // Threshold (F8 "Threshold, %"): 0% lets even quiet rumble through, 20% is the noise gate,
-    // 100% turns the bass effects off; Strength is applied in bass.rs (shake amount) and in the
-    // deformation strength sent from Lua; Buzz scales the fast layers (bumpers, camera flutter).
     let thr_pct = crate::bass::shake_threshold();
     let thr = (thr_pct.min(99) as f32) / 100.0;
     let thr_on = thr_pct < 100;
@@ -1513,8 +1664,6 @@ unsafe fn dent_after_solve(container: usize, ret: usize) {
         0.8 * kick_hp + 1.0 * punch_g,
         (0.35 + 0.65 * buzz) * (1.3 * click_g + 0.5 * punch_g),
     ];
-    // Per-car calibration: a group that this car does not have (no usable vertices) hands its
-    // drive to a present neighbour so the bass still shows on the panels the car does have.
     apply_reroute(&mut drive, &st.calib);
     let fg_on = FG_FIX_ON.load(Ordering::Relaxed) && crate::vise_bridge::fg_loaded();
     let freq = modal_freqs(dt, fg_on);
@@ -1542,81 +1691,48 @@ unsafe fn dent_after_solve(container: usize, ret: usize) {
     let quiet = env_g <= 0.001 && punch_g <= 0.001 && sub_g <= 0.001 && kick_g <= 0.001 && click_g <= 0.001 && beat_g <= 0.001
         && susp_z.abs() <= 0.0005
         && st.ox.iter().all(|x| x.abs() < 0.01) && st.ov.iter().all(|v| v.abs() < 0.02);
+    let interval = Duration::from_millis(UPLOAD_MS.load(Ordering::Relaxed).max(1));
     if quiet {
-        let mut touched = 0usize;
-        for &(idx, base, cnt) in &flagged {
-            if st.damaged.contains(&idx) {
-                for v in base..base + cnt {
-                    let d = st.last_delta[v];
-                    if d[0] != 0.0 || d[1] != 0.0 || d[2] != 0.0 {
-                        let p = p140 + v * 0x10;
-                        let cur = read_v3(p);
-                        if cur[0].is_finite() && cur[1].is_finite() && cur[2].is_finite() {
-                            write_v3(p, [cur[0] - d[0], cur[1] - d[1], cur[2] - d[2]]);
-                            st.last_delta[v] = [0.0; 3];
-                            touched += 1;
-                        }
-                    }
-                }
-                continue;
-            }
-            for v in base..base + cnt {
-                let d = st.last_delta[v];
-                if d[0] != 0.0 || d[1] != 0.0 || d[2] != 0.0 {
-                    let p = p140 + v * 0x10;
-                    let cur = read_v3(p);
-                    write_v3(p, [cur[0] - d[0], cur[1] - d[1], cur[2] - d[2]]);
-                    st.last_delta[v] = [0.0; 3];
-                    touched += 1;
-                }
-            }
+        let mut restored = false;
+        if st.committed_delta {
+            unsafe { f4_set_bit0(container); }
+            st.forces = st.forces.wrapping_add(1);
+            restored = true;
+            st.committed_delta = false;
         }
         st.active = false;
         st.ox = [0.0; 4]; st.ov = [0.0; 4]; st.env_slow = 0.0; st.sub_slow = 0.0; st.kick_slow = 0.0;
-        if st.f4_forced {
-            std::ptr::write_volatile((container + OFF_CONT_F4) as *mut u32, st.f4_orig);
-            st.f4_forced = false;
-        }
-        if touched > 0 { crate::log(&format!("deform hook: restored {touched} vertices (env 0) cont {container:#x}")); }
+        st.applied = false; PENDING_CONT.store(0, Ordering::Relaxed);
+        for d in st.last_delta.iter_mut() { *d = [0.0; 3]; }
+        for d in st.last_written.iter_mut() { *d = [0.0; 3]; }
+        st.last_force = None;
+        if restored { crate::log(&format!("deform hook: restored committed copy (env 0) cont {container:#x}")); }
         if TARGET_CONT.load(Ordering::Relaxed) == container { TARGET_CONT.store(0, Ordering::Relaxed); }
         return;
     }
     let mut moved = 0usize;
     let mut max_a = 0f32;
     let mut dirty_n = 0usize;
+    let mut any_delta = false;
     let mut mg = [0u32; 4];
     let mut xg = [0f32; 4];
     for &(idx, base, cnt) in &flagged {
-        if st.damaged.contains(&idx) {
-            // Externally deformed part: keep its geometry clean (remove any leftover delta once).
-            for v in base..base + cnt {
-                let d = st.last_delta[v];
-                if d[0] != 0.0 || d[1] != 0.0 || d[2] != 0.0 {
-                    let p = p140 + v * 0x10;
-                    let cur = read_v3(p);
-                    if cur[0].is_finite() && cur[1].is_finite() && cur[2].is_finite() {
-                        write_v3(p, [cur[0] - d[0], cur[1] - d[1], cur[2] - d[2]]);
-                        st.last_delta[v] = [0.0; 3];
-                    }
-                }
-            }
-            continue;
-        }
+        if st.damaged.contains(&idx) { continue; }
         for v in base..base + cnt {
+            if v >= maxv { break; }
             let p = p140 + v * 0x10;
             let cur = read_v3(p);
             if !cur[0].is_finite() || !cur[1].is_finite() || !cur[2].is_finite() { continue; }
-            let d_prev = st.last_delta[v];
-            let bx = cur[0] - d_prev[0];
-            let by = cur[1] - d_prev[1];
-            let bz = cur[2] - d_prev[2];
             let gg = st.vgrp[v] as usize;
             let a = strk * sat[gg.min(3)] * st.vtgt[v] * st.vwt[v];
             let dir = st.vdir[v];
-            let canary_z = if CANARY_ON.load(Ordering::Relaxed) { 0.05 } else { 0.0 };
-            let nd = [dir[0] * a, dir[1] * a, dir[2] * a + susp_z + canary_z];
-            write_v3(p, [bx + nd[0], by + nd[1], bz + nd[2]]);
+            let nd = [dir[0] * a, dir[1] * a, dir[2] * a + susp_z];
+            let out = [cur[0] + nd[0], cur[1] + nd[1], cur[2] + nd[2]];
+            if !out[0].is_finite() || !out[1].is_finite() || !out[2].is_finite() { continue; }
             st.last_delta[v] = nd;
+            if v < st.last_written.len() { st.last_written[v] = out; }
+            if nd[0] != 0.0 || nd[1] != 0.0 || nd[2] != 0.0 { any_delta = true; }
+            write_v3(p, out);
             let m = (nd[0] * nd[0] + nd[1] * nd[1] + nd[2] * nd[2]).sqrt();
             if m > max_a { max_a = m; }
             if m > 0.002 { dirty_n += 1; }
@@ -1629,8 +1745,15 @@ unsafe fn dent_after_solve(container: usize, ret: usize) {
             }
         }
     }
-    // Runtime check: if a group that should exist on this car moves nothing while it is driven,
-    // mark it absent once and reroute its drive (self-healing without per-frame extra work).
+    st.applied = any_delta;
+    if any_delta { PENDING_CONT.store(container, Ordering::Relaxed); } else { PENDING_CONT.store(0, Ordering::Relaxed); }
+    let force_now = match st.last_force { None => true, Some(t) => now.duration_since(t) >= interval };
+    if force_now {
+        st.last_force = Some(now);
+        unsafe { f4_set_bit0(container); }
+        st.forces = st.forces.wrapping_add(1);
+        if any_delta { st.committed_delta = true; }
+    }
     for g in 0..4 {
         if mg[g] > st.moved_g[g] { st.moved_g[g] = mg[g]; }
         if xg[g] > st.max_g[g] { st.max_g[g] = xg[g]; }
@@ -1649,19 +1772,12 @@ unsafe fn dent_after_solve(container: usize, ret: usize) {
     }
     st.moved = moved;
     if st.last_log.elapsed() >= Duration::from_secs(1) {
-        let hn = HOOK_N.swap(0, Ordering::Relaxed).max(1);
-        let ho_us = HOOK_ORIG_NS.swap(0, Ordering::Relaxed) / hn / 1000;
-        let hd_us = HOOK_DENT_NS.swap(0, Ordering::Relaxed) / hn / 1000;
-        let vq_n = crate::probe::VQ_N.swap(0, Ordering::Relaxed);
-        let vq_ms = crate::probe::VQ_NS.swap(0, Ordering::Relaxed) / 1_000_000;
-        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} g_moved [{},{},{},{}] g_cm [{:.2},{:.2},{:.2},{:.2}] dirty {dirty_n} groups {} static {} f4 {f4} f8 {f8} calls {} forces {} p150 {p150:#x} orig_us {ho_us} dent_us {hd_us} vq_all_ms {vq_ms} vq_all_n {vq_n}",
+        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} dirty {dirty_n} groups {} static {} f4 {f4} f8 {f8} calls {} forces {} applied {} applied_cont {:#x} spd {:.2} off_thread {}",
             st.ox[0], st.ox[1], st.ox[2], st.ox[3], sat[0], sat[1], sat[2], sat[3], max_a * 100.0,
-            st.moved_g[0], st.moved_g[1], st.moved_g[2], st.moved_g[3],
-            st.max_g[0] * 100.0, st.max_g[1] * 100.0, st.max_g[2] * 100.0, st.max_g[3] * 100.0,
-            st.groups, st.static_parts, st.calls, st.forces);
+            st.groups, st.static_parts, st.calls, st.forces, st.applied, PENDING_CONT.load(Ordering::Relaxed),
+            f32::from_bits(SPD_BITS.load(Ordering::Relaxed)), GUARD_OFF_THREAD.swap(0, Ordering::Relaxed));
         if st.last_msg != msg {
-            st.last_log = Instant::now();
-            st.last_msg = msg.clone();
+            st.last_log = Instant::now(); st.last_msg = msg.clone();
             crate::log(&msg);
         }
         st.calls = 0; st.forces = 0;
@@ -1671,6 +1787,26 @@ unsafe fn dent_after_solve(container: usize, ret: usize) {
         st.last_tel = Instant::now();
         telemetry_step(&mut st, container, nparts, maxv, p140, f4);
     }
+}
+
+/// Stop the effect: strip our delta from +0x140 and take back our +0xF4 bit0.
+unsafe fn strip_delta(st: &mut DentState) {
+    let cont = st.container;
+    if cont != 0 && crate::probe::readable(cont + OFF_CONT_VERT_WORK, 8) { refresh_p140_locked(st, cont); }
+    let _ = strip_locked(st, false);
+    if cont != 0 { unsafe { f4_clear_bit0_checked(cont); } }
+    PENDING_CONT.store(0, Ordering::Relaxed);
+    for d in st.last_delta.iter_mut() { *d = [0.0; 3]; }
+    for d in st.last_written.iter_mut() { *d = [0.0; 3]; }
+    st.p140 = 0; st.p140_ok = false;
+    st.applied = false;
+    st.committed_delta = false;
+    st.active = false;
+    st.ox = [0.0; 4]; st.ov = [0.0; 4]; st.env_slow = 0.0; st.sub_slow = 0.0; st.kick_slow = 0.0;
+    st.last_force = None;
+    st.f4_forced = false; st.f4_orig = 0;
+    st.owner_image = 0; st.owner_veh = 0; st.owner_c01 = 0;
+    if TARGET_CONT.load(Ordering::Relaxed) == cont { TARGET_CONT.store(0, Ordering::Relaxed); }
 }
 
 fn quat_angle_deg(a: &[f32; 4], b: &[f32; 4]) -> f32 {
@@ -1846,7 +1982,7 @@ unsafe extern "system" fn apply_hook_inner(container: usize, rdx: usize, r8: usi
     }
     // Fast path for every other vehicle's container: no lock, no work while the effect is off.
     if TARGET_CONT.load(Ordering::Relaxed) == 0 { return; }
-    let _ = std::panic::catch_unwind(|| dent_after_solve(container, ret));
+    let _ = std::panic::catch_unwind(|| inject_at_update(container));
     let t2 = Instant::now();
     HOOK_ORIG_NS.fetch_add((t1 - t0).as_nanos() as u64, Ordering::Relaxed);
     HOOK_DENT_NS.fetch_add((t2 - t1).as_nanos() as u64, Ordering::Relaxed);
@@ -1887,15 +2023,47 @@ pub unsafe fn install(image: usize) -> Result<(), String> {
     IMAGE_BASE.store(image, Ordering::SeqCst);
     if let Ok(mut p) = PATCHES.lock() { p.clear(); }
     chain_reset();
+    PENDING_CONT.store(0, Ordering::Relaxed);
+    OWNER_TID.store(0, Ordering::Relaxed);
+    GUARD_OFF_THREAD.store(0, Ordering::Relaxed);
     let mut at = hook::near_page(image).ok_or("no free page near image")?;
     let res = (|| -> Result<(), String> {
-        hook::detour(&mut at, image + FN_APPLY_VERTS,
+        // Entry of 0x52A5E00 (short atomic push prefix; the displaced bytes stay in the trampoline).
+        hook::detour(&mut at, image + 0x52A5E00,
             &[0x55, 0x41, 0x57, 0x41, 0x56],
-            apply_hook_entry as *const () as usize, false, &ORIG_APPLY, &PATCHES)?;
-        install_chain(&mut at, image)
+            entry_hook as *const () as usize, false, &ORIG_UPD_ENTRY, &PATCHES)?;
+        // Guards for external +0x140 readers/writers. Optional: a mismatch is logged, not fatal.
+        let guards: [(&str, usize, &[u8], usize, &AtomicUsize); 6] = [
+            ("0x54F43F0", 0x54F43F0, &[0x55, 0x41, 0x57, 0x41, 0x56], guard_solve as *const () as usize, &ORIG_G_SOLVE),
+            ("0x238170", 0x238170, &[0x55, 0x41, 0x57, 0x41, 0x56], guard_collision as *const () as usize, &ORIG_G_COLL),
+            ("0x1C850F0", 0x1C850F0, &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], guard_damage_sync as *const () as usize, &ORIG_G_SYNC),
+            ("0x5239BD0", 0x5239BD0, &[0x55, 0x41, 0x57, 0x41, 0x56], guard_transform as *const () as usize, &ORIG_G_XFORM),
+            ("0x10A2CF0", 0x10A2CF0, &[0x41, 0x57, 0x41, 0x56, 0x56], guard_snapshot as *const () as usize, &ORIG_G_SNAP),
+            ("0x48EC60", 0x48EC60, &[0x56, 0x48, 0x83, 0xEC, 0x20], guard_defops as *const () as usize, &ORIG_G_DEFOPS),
+        ];
+        let mut guards_ok = 0u32;
+        for (name, rva, pro, f, orig) in guards {
+            match hook::detour(&mut at, image + rva, pro, f, false, orig, &PATCHES) {
+                Ok(_) => guards_ok += 1,
+                Err(e) => crate::log(&format!("deform: guard hook not installed at {name} ({e})")),
+            }
+        }
+        // Inject site: atomic 7-byte replace of `cmp dword [rsi+0xf4], 0` at 0x52A5FB8; installed
+        // last so undo_detours removes it first. The thunk injects the bass delta, then executes
+        // the displaced cmp via the trampoline and returns to the f4 branch.
+        if let Err(e) = hook::detour(&mut at, image + 0x52A5FB8,
+            &[0x83, 0xBE, 0xF4, 0x00, 0x00, 0x00, 0x00],
+            inject_cmp_thunk as *const () as usize, false, &ORIG_UPD_INJECT, &PATCHES) {
+            let n = hook::undo_detours(&PATCHES);
+            crate::log(&format!("deform: inject hook failed ({e}); rolled back {n} hook(s)"));
+            return Err(e);
+        }
+        crate::log(&format!("deform: visibility handoff installed (0x52A5E00 entry + 0x52A5FB8 inject), +0x140 guards: {guards_ok}/6"));
+        Ok(())
     })();
     if let Err(e) = res {
         let n = hook::undo_detours(&PATCHES);
+        if INSTALLED.swap(false, Ordering::SeqCst) { }
         crate::log(&format!("deform: hook install failed ({e}); rolled back {n} hook(s)"));
         return Err(e);
     }
@@ -1916,31 +2084,21 @@ pub unsafe fn install(image: usize) -> Result<(), String> {
     TELEM_ON.store(telem, Ordering::Relaxed);
     DAMAGE_SKIP_ON.store(dmg_skip, Ordering::Relaxed);
     INSTALLED.store(true, Ordering::SeqCst);
-    if !CHAIN_THREAD.swap(true, Ordering::SeqCst) {
-        std::thread::spawn(|| {
-            let mut last = Instant::now();
-            while CHAIN_THREAD.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(200));
-                if last.elapsed() >= Duration::from_secs(1) {
-                    last = Instant::now();
-                    if INSTALLED.load(Ordering::Relaxed) { log_chain_once(); }
-                }
-            }
-        });
-    }
-    crate::log(&format!("deform: vertex hook installed at 0x490AE0 (v1.1.2 core, upload every {up} ms; chain counters 10 hooks + 48F230 gate + all-part snapshot; flags fg={fg_fix} beat={beat_fix} susp={susp_fix} ensure_cont={ensure_cont} canary={canary} telemetry={telem} damage_skip={dmg_skip})"));
+    crate::log(&format!("deform: visibility pipeline active at 0x52A5E00 entry / 0x52A5FB8 inject (upload every {up} ms; flags fg={fg_fix} beat={beat_fix} susp={susp_fix} ensure_cont={ensure_cont} canary={canary} telemetry={telem} damage_skip={dmg_skip})"));
     Ok(())
 }
 
 pub fn teardown() {
     if !INSTALLED.swap(false, Ordering::SeqCst) { return; }
-    CHAIN_THREAD.store(false, Ordering::SeqCst);
     ENV_BITS.store(0, Ordering::Relaxed);
     SUSP_BITS.store(0, Ordering::Relaxed);
+    SPD_BITS.store(0, Ordering::Relaxed);
     if let Ok(mut st) = DENT.lock() { unsafe { strip_delta(&mut st); } }
     let n = unsafe { hook::undo_detours(&PATCHES) };
     chain_reset();
-    crate::log(&format!("deform: vertex hook removed ({n})"));
+    PENDING_CONT.store(0, Ordering::Relaxed);
+    OWNER_TID.store(0, Ordering::Relaxed);
+    crate::log(&format!("deform: visibility hooks removed ({n})"));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2087,9 +2245,9 @@ unsafe fn still_same_c01(image: usize, c01: usize) -> bool {
 }
 
 pub fn restore(reason: &str) {
-    // Stop feeding the vertex hook: the modal oscillator decays to zero and the hook then removes
-    // our per-vertex delta (no game deformScale call any more — the scale is never touched).
+    // Stop feeding the vertex hook and strip our live delta + bit0 now (safe for car switch/off).
     ENV_BITS.store(0, Ordering::Relaxed);
+    if let Ok(mut d) = DENT.lock() { unsafe { strip_delta(&mut d); } }
     let (image, c01, was_active) = match STATE.lock() {
         Ok(mut st) => {
             let was = st.active;
@@ -2140,6 +2298,7 @@ pub fn op_cmd(payload: &str) {
         CLICK_BITS.store(0, Ordering::Relaxed);
         BEAT_BITS.store(0, Ordering::Relaxed);
         SUSP_BITS.store(0, Ordering::Relaxed);
+        SPD_BITS.store(0, Ordering::Relaxed);
         LAST_OP_BITS.store(0, Ordering::Relaxed);
         restore("off");
         return;
@@ -2162,6 +2321,9 @@ pub fn op_cmd(payload: &str) {
     }
     if let Some(s) = crate::vise_bridge::json_get(payload, "susp").and_then(|v| v.trim().parse::<f32>().ok()) {
         if s.is_finite() { SUSP_BITS.store(s.clamp(-0.05, 0.05).to_bits(), Ordering::Relaxed); }
+    }
+    if let Some(s) = crate::vise_bridge::json_get(payload, "spd").and_then(|v| v.trim().parse::<f32>().ok()) {
+        if s.is_finite() { SPD_BITS.store(s.max(0.0).to_bits(), Ordering::Relaxed); }
     }
     let image = match crate::find_image() { Some((b, _)) => b, None => return };
     let now = Instant::now();
@@ -2276,7 +2438,7 @@ pub fn op_cmd(payload: &str) {
             let (ops, f4, vcount) = (rd(container + OFF_CONT_OP_COUNT), rd(container + OFF_CONT_F4), rd(container + 0x14C));
             let op_n = OP_N.swap(0, Ordering::Relaxed).max(1);
             let op_us = OP_NS.swap(0, Ordering::Relaxed) / op_n / 1000;
-            crate::log(&format!("deform op: env {:.2} cont {container:#x} state0 {s0:#x} ops {ops} f4 {f4:#x} vcount {vcount} op_us {op_us} n {}", env, op_n));
+            crate::log(&format!("deform op: env {:.2} spd {:.2} cont {container:#x} state0 {s0:#x} ops {ops} f4 {f4:#x} vcount {vcount} op_us {op_us} n {}", env, f32::from_bits(SPD_BITS.load(Ordering::Relaxed)), op_n));
             maybe_full_snapshot(container);
         }
     }
