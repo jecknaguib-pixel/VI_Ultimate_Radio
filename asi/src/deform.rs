@@ -379,6 +379,9 @@ struct DentState {
     tel_prev: Vec<(usize, [f32; 16])>,
     canary: Vec<usize>,
     last_tel: Instant,
+    damaged: Vec<usize>,
+    last_f70: u8,
+    last_damage: Instant,
 }
 static DENT: LazyLock<Mutex<DentState>> = LazyLock::new(|| Mutex::new(DentState {
     container: 0, layout_ok: false, last_delta: Vec::new(), vdir: Vec::new(), vwt: Vec::new(), vtgt: Vec::new(), vgrp: Vec::new(), flagged: Vec::new(),
@@ -387,7 +390,7 @@ static DENT: LazyLock<Mutex<DentState>> = LazyLock::new(|| Mutex::new(DentState 
     active: false, moved: 0, dumped: false, f4_orig: 0, f4_forced: false, last_force: None,
     calls: 0, forces: 0, last_log: Instant::now() - Duration::from_secs(99), last_msg: String::new(),
     bind_pos: Vec::new(), beat_prev: 0.0, beat_phase: 0.0, beat_pulse: 0.0, recs_ptr: 0, recs_ok: false,
-    tel_prev: Vec::new(), canary: Vec::new(), last_tel: Instant::now() - Duration::from_secs(99),
+    tel_prev: Vec::new(), canary: Vec::new(), last_tel: Instant::now() - Duration::from_secs(99), damaged: Vec::new(), last_f70: 0, last_damage: Instant::now() - Duration::from_secs(99),
 }));
 /// Minimum interval between forced dirty-mask/upload passes ([container+0xF4]=1). The game's
 /// render-side container update (vtable+0x18) is expensive, so the deformed vertex array is
@@ -407,6 +410,12 @@ static KICK_BITS: AtomicU32 = AtomicU32::new(0);
 static CLICK_BITS: AtomicU32 = AtomicU32::new(0);
 static BEAT_BITS: AtomicU32 = AtomicU32::new(0);
 static SUSP_BITS: AtomicU32 = AtomicU32::new(0);
+
+// Parts externally deformed by the game (collision damage): a part whose clean vertices sit further
+// than these thresholds from the mesh bind pose is skipped by the bass deformation, so its pose fit
+// (0x52A68F0/0x490AE0 -> 0x52A6D50) never sees our delta and cannot jerk the damaged panel.
+const DAMAGE_MED_M: f32 = 0.015;
+const DAMAGE_MAX_M: f32 = 0.030;
 
 // Feature flags — all optional post-1.1.2 features are OFF by default so the first build is the
 // exact v1.1.2 core plus read-only telemetry. Enable one at a time via the TOML config.
@@ -799,6 +808,67 @@ fn bind_plausible(bind: &[[f32; 3]], work: &[[f32; 3]], flagged: &[(usize, usize
 ///   1 bonnet / boot   front / rear upper panels, centre, edges fixed      vertical  12 mm
 ///   2 doors / wings   outer skin (|x| > 0.32 hx), between the arches      X in/out  16 mm
 ///   3 bumpers / sills front / rear faces, mounting edge and corners fixed Y in/out   8 mm
+/// Marks flagged parts whose clean game vertices (cur - our last_delta) are displaced from the bind
+/// pose beyond the damage thresholds. Such parts are skipped by the bass deformation. When a part
+/// becomes damaged, its leftover delta is removed once so the game's geometry stays clean.
+unsafe fn refresh_damaged(st: &mut DentState, p140: usize, maxv: usize) {
+    let mut damaged: Vec<usize> = Vec::new();
+    let mut desc = String::new();
+    for &(idx, base, cnt) in &st.flagged {
+        let mut ds: Vec<f32> = Vec::with_capacity(cnt.min(256));
+        let mut mx = 0.0f32;
+        for v in base..base + cnt {
+            if v >= maxv || v >= st.bind_pos.len() { continue; }
+            let cur = read_v3(p140 + v * 0x10);
+            let d = st.last_delta[v];
+            let x = cur[0] - d[0]; let y = cur[1] - d[1]; let z = cur[2] - d[2];
+            if !x.is_finite() || !y.is_finite() || !z.is_finite() { continue; }
+            let b = st.bind_pos[v];
+            let dist = ((x - b[0]) * (x - b[0]) + (y - b[1]) * (y - b[1]) + (z - b[2]) * (z - b[2])).sqrt();
+            if dist > mx { mx = dist; }
+            ds.push(dist);
+        }
+        if ds.is_empty() { continue; }
+        ds.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let med = ds[ds.len() / 2];
+        let was = st.damaged.iter().any(|&d| d == idx);
+        // Hysteresis: a marked part stays marked until it falls clearly below the thresholds.
+        let hit = if was { med > DAMAGE_MED_M * 0.8 || mx > DAMAGE_MAX_M * 0.8 } else { med > DAMAGE_MED_M || mx > DAMAGE_MAX_M };
+        if hit {
+            damaged.push(idx);
+            if st.damaged.iter().all(|&d| d != idx) {
+                desc.push_str(&format!(" p{}(med {:.1} max {:.1} cm)", idx, med * 100.0, mx * 100.0));
+            }
+        }
+    }
+    if st.damaged != damaged {
+        for &idx in &damaged {
+            if st.damaged.iter().all(|&d| d != idx) {
+                if let Some(&(_, base, cnt)) = st.flagged.iter().find(|(i, _, _)| *i == idx) {
+                    for v in base..base + cnt {
+                        if v >= maxv { break; }
+                        let d = st.last_delta[v];
+                        if d[0] != 0.0 || d[1] != 0.0 || d[2] != 0.0 {
+                            let p = p140 + v * 0x10;
+                            let cur = read_v3(p);
+                            if cur[0].is_finite() && cur[1].is_finite() && cur[2].is_finite() {
+                                write_v3(p, [cur[0] - d[0], cur[1] - d[1], cur[2] - d[2]]);
+                            }
+                            st.last_delta[v] = [0.0; 3];
+                        }
+                    }
+                }
+            }
+        }
+        if !desc.is_empty() {
+            crate::log(&format!("deform damaged: skip parts{} (med>{:.1}cm or max>{:.1}cm from bind)", desc, DAMAGE_MED_M * 100.0, DAMAGE_MAX_M * 100.0));
+        } else {
+            crate::log(&format!("deform damaged: skip parts {:?}", damaged));
+        }
+        st.damaged = damaged;
+    }
+}
+
 unsafe fn build_weights(st: &mut DentState, p140: usize, maxv: usize, flagged: &[(usize, usize, usize)], _static_n: &usize, mesh: usize) -> bool {
     if maxv == 0 { return false; }
     let mut basepos = vec![[0.0f32; 3]; maxv];
@@ -869,6 +939,8 @@ unsafe fn build_weights(st: &mut DentState, p140: usize, maxv: usize, flagged: &
         }
     }
     st.bind_pos = weight_pos;
+    st.damaged.clear();
+    refresh_damaged(st, p140, maxv);
     st.canary.clear();
     if CANARY_ON.load(Ordering::Relaxed) && !st.bind_pos.is_empty() {
         let mut idx: Vec<usize> = Vec::new();
@@ -1022,6 +1094,7 @@ unsafe fn dent_after_solve(container: usize, ret: usize) {
         st.tel_prev.clear();
         st.bind_pos.clear();
         st.canary.clear();
+        st.damaged.clear();
         st.beat_prev = 0.0; st.beat_phase = 0.0; st.beat_pulse = 0.0;
     }
     if !st.layout_ok { return; }
@@ -1052,6 +1125,15 @@ unsafe fn dent_after_solve(container: usize, ret: usize) {
         st.last_force = None;
     }
     let now = Instant::now();
+    // Damaged-part detection: immediately when the container's damage state ([cont+0x70]) flips,
+    // otherwise four times per second. Independent of the telemetry flag.
+    let f70_now = rb(container + OFF_CONT_F70);
+    let f70_changed = f70_now != st.last_f70;
+    if f70_changed { st.last_f70 = f70_now; }
+    if f70_changed || st.last_damage.elapsed() >= Duration::from_millis(250) {
+        st.last_damage = now;
+        refresh_damaged(&mut st, p140, maxv);
+    }
     // Publish the deformed array to the render side only at the configured rate: forcing
     // [container+0xF4]=1 makes the game build a dirty mask and run its container update
     // (vtable+0x18) right after 0x490AE0 returns. On skipped calls f4 is left 0 so the
@@ -1144,7 +1226,22 @@ unsafe fn dent_after_solve(container: usize, ret: usize) {
         && st.ox.iter().all(|x| x.abs() < 0.01) && st.ov.iter().all(|v| v.abs() < 0.02);
     if quiet {
         let mut touched = 0usize;
-        for &(_idx, base, cnt) in &flagged {
+        for &(idx, base, cnt) in &flagged {
+            if st.damaged.contains(&idx) {
+                for v in base..base + cnt {
+                    let d = st.last_delta[v];
+                    if d[0] != 0.0 || d[1] != 0.0 || d[2] != 0.0 {
+                        let p = p140 + v * 0x10;
+                        let cur = read_v3(p);
+                        if cur[0].is_finite() && cur[1].is_finite() && cur[2].is_finite() {
+                            write_v3(p, [cur[0] - d[0], cur[1] - d[1], cur[2] - d[2]]);
+                        }
+                        st.last_delta[v] = [0.0; 3];
+                        touched += 1;
+                    }
+                }
+                continue;
+            }
             for v in base..base + cnt {
                 let d = st.last_delta[v];
                 if d[0] != 0.0 || d[1] != 0.0 || d[2] != 0.0 {
@@ -1171,7 +1268,22 @@ unsafe fn dent_after_solve(container: usize, ret: usize) {
     let mut dirty_n = 0usize;
     let mut mg = [0u32; 4];
     let mut xg = [0f32; 4];
-    for &(_idx, base, cnt) in &flagged {
+    for &(idx, base, cnt) in &flagged {
+        if st.damaged.contains(&idx) {
+            // Externally deformed part: keep its geometry clean (remove any leftover delta once).
+            for v in base..base + cnt {
+                let d = st.last_delta[v];
+                if d[0] != 0.0 || d[1] != 0.0 || d[2] != 0.0 {
+                    let p = p140 + v * 0x10;
+                    let cur = read_v3(p);
+                    if cur[0].is_finite() && cur[1].is_finite() && cur[2].is_finite() {
+                        write_v3(p, [cur[0] - d[0], cur[1] - d[1], cur[2] - d[2]]);
+                    }
+                    st.last_delta[v] = [0.0; 3];
+                }
+            }
+            continue;
+        }
         for v in base..base + cnt {
             let p = p140 + v * 0x10;
             let cur = read_v3(p);
@@ -1374,7 +1486,7 @@ pub unsafe fn install(image: usize) -> Result<(), String> {
     let fg_fix = crate::source::config_bool("deform_fg_fix", false);
     let beat_fix = crate::source::config_bool("deform_beat_fix", false);
     let susp_fix = crate::source::config_bool("deform_susp", false);
-    let ensure_cont = crate::source::config_bool("deform_ensure_container", false);
+    let ensure_cont = crate::source::config_bool("deform_ensure_container", true);
     let canary = crate::source::config_bool("deform_canary", false);
     let telem = crate::source::config_bool("deform_telemetry", true);
     FG_FIX_ON.store(fg_fix, Ordering::Relaxed);
