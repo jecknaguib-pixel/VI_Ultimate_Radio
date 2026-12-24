@@ -437,9 +437,10 @@ static CALL_R3: AtomicU64 = AtomicU64::new(0); // 0x54F46D6 (from 0x54F43F0)
 static CALL_RO: AtomicU64 = AtomicU64::new(0); // any other caller
 static CREATE_TRY: LazyLock<Mutex<(usize, u32, Instant)>> = LazyLock::new(|| Mutex::new((0, 0, Instant::now() - Duration::from_secs(99))));
 
-// Read-only call-chain counters for the stationary-render diagnosis. Each hook is a tiny naked stub:
-// lock-increment the counter(s), then jump to the original via its trampoline; no register, xmm or
-// stack state is touched, so game behaviour is unchanged.
+// Read-only call-chain counters for the stationary-render diagnosis. Except for 0x48F230 (a checked
+// Rust wrapper that only samples atomics after probe::readable), each hook is a tiny naked stub:
+// lock-increment the counter(s), compare the fake return address / rdx as needed, then jump to the
+// original via its trampoline; no register, xmm or stack state is changed, so game behaviour is unchanged.
 static CNT_52A5B60: AtomicU64 = AtomicU64::new(0);
 static CNT_48F230: AtomicU64 = AtomicU64::new(0);
 static CNT_2699360: AtomicU64 = AtomicU64::new(0);
@@ -455,6 +456,46 @@ static CNT_48FF70: AtomicU64 = AtomicU64::new(0);
 static CNT_2EB40: AtomicU64 = AtomicU64::new(0);
 static CNT_48EC60: AtomicU64 = AtomicU64::new(0);
 static CNT_52A68F0: AtomicU64 = AtomicU64::new(0);
+static CNT_269_39C: AtomicU64 = AtomicU64::new(0);
+static CNT_269_3D2: AtomicU64 = AtomicU64::new(0);
+static CNT_269_406: AtomicU64 = AtomicU64::new(0);
+static CNT_269_9BD6: AtomicU64 = AtomicU64::new(0);
+static CNT_269_DFF8: AtomicU64 = AtomicU64::new(0);
+static CNT_269_OTH: AtomicU64 = AtomicU64::new(0);
+// Entry gate sampling for 0x48F230 (read-only, game thread): [rcx+0x170] -> rbx; rbx+0x488 is
+// the node list (next +0x478, instance +0x128, inst+0x90/+0x68/+0x74/+0x78), rbx+0x134/+0x138
+// is the fallback instance array, rbx+0x118 is the container.
+static G48_F134_SUM: AtomicU64 = AtomicU64::new(0);
+static G48_F134_NZ: AtomicU64 = AtomicU64::new(0);
+static G48_F138_NZ: AtomicU64 = AtomicU64::new(0);
+static G48_F488_NZ: AtomicU64 = AtomicU64::new(0);
+static G48_NODES_SUM: AtomicU64 = AtomicU64::new(0);
+static G48_N128_SUM: AtomicU64 = AtomicU64::new(0);
+static G48_N90_SUM: AtomicU64 = AtomicU64::new(0);
+static G48_TRUNC: AtomicU64 = AtomicU64::new(0);
+static G48_LAST_CONT: AtomicU64 = AtomicU64::new(0);
+static G48_LAST_F134: AtomicU64 = AtomicU64::new(0);
+static G48_LAST_F138: AtomicU64 = AtomicU64::new(0);
+static G48_LAST_F488: AtomicU64 = AtomicU64::new(0);
+static G48_LAST_NODES: AtomicU64 = AtomicU64::new(0);
+static G48_LAST_INST: AtomicU64 = AtomicU64::new(0);
+static G48_LAST_INST90: AtomicU64 = AtomicU64::new(0);
+static G48_LAST_INST68: AtomicU64 = AtomicU64::new(0);
+static G48_LAST_INST78: AtomicU64 = AtomicU64::new(0);
+static G48_LAST_INST74: AtomicU64 = AtomicU64::new(0);
+static G48_LAST_POSE: AtomicU64 = AtomicU64::new(0);
+static G48_POSE1_N: AtomicU64 = AtomicU64::new(0);
+static G48_POSEN_N: AtomicU64 = AtomicU64::new(0);
+static G48_NULL78: AtomicU64 = AtomicU64::new(0);
+static G48_BADINST: AtomicU64 = AtomicU64::new(0);
+static G48_BADPOSE: AtomicU64 = AtomicU64::new(0);
+static G48_SKIP: AtomicU64 = AtomicU64::new(0);
+static G48_SAMPLES: AtomicU64 = AtomicU64::new(0);
+static G48_TICK: AtomicU64 = AtomicU64::new(0);
+// Last container driven by Lua deform_op; unlike TARGET_CONT it survives the quiet-time reset,
+// so diagnostics still see the vehicle while the effect is silent.
+static DIAG_CONT: AtomicUsize = AtomicUsize::new(0);
+static LAST_FULL_MS: AtomicU64 = AtomicU64::new(0);
 static ORIG_52A5B60: AtomicUsize = AtomicUsize::new(0);
 static ORIG_48F230: AtomicUsize = AtomicUsize::new(0);
 static ORIG_2699360: AtomicUsize = AtomicUsize::new(0);
@@ -471,22 +512,149 @@ static CHAIN_THREAD: AtomicBool = AtomicBool::new(false);
 unsafe extern "system" fn cnt_52a5b60() {
     core::arch::naked_asm!("lock inc qword ptr [rip + {c}]", "jmp qword ptr [rip + {o}]", c = sym CNT_52A5B60, o = sym ORIG_52A5B60);
 }
-#[unsafe(naked)]
-unsafe extern "system" fn cnt_48f230() {
-    core::arch::naked_asm!("lock inc qword ptr [rip + {c}]", "jmp qword ptr [rip + {o}]", c = sym CNT_48F230, o = sym ORIG_48F230);
+/// Read-only entry sampler for 0x48F230, called on every 4th call that passes the DIAG_CONT filter
+/// (G48_TICK counts only target calls). Signature checked by disassembly: the only direct call site
+/// 0x52A5D0D passes rcx=[rdi+0x100], rdx=&stack struct; r8/r9 are not inputs (set inside), no
+/// float/XMM arguments, and the call site does not use rax/xmm0-5 or any return value after the call
+/// (immediately `call 0x532D4C0`), so the Rust ABI wrapper is safe: non-volatile GPR/XMM6-15 are
+/// preserved by the compiler, volatile rax/xmm0-5 are not needed by this call site. Every pointer is
+/// validated with `probe::readable` before any dereference; only the DIAG_CONT vehicle is sampled,
+/// foreign calls go to `G48_SKIP`. No lock, allocation or logging happens here — only atomics/reads.
+unsafe fn sample_48f230(rcx: usize) {
+    let target = DIAG_CONT.load(Ordering::Relaxed);
+    if target == 0 || rcx == 0 || !crate::probe::readable(rcx + 0x170, 8) {
+        G48_SKIP.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    let owner = rq(rcx + 0x170);
+    if owner == 0 || !crate::probe::readable(owner, 0x490) {
+        G48_SKIP.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    let cont = rq(owner + 0x118);
+    if cont != target {
+        G48_SKIP.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    // Throttle only target calls after the filter (the tick is shared, but it only advances here).
+    if G48_TICK.fetch_add(1, Ordering::Relaxed) & 3 != 0 { return; }
+    G48_SAMPLES.fetch_add(1, Ordering::Relaxed);
+    G48_LAST_CONT.store(cont as u64, Ordering::Relaxed);
+    let f134 = rd(owner + 0x134) as u64;
+    G48_LAST_F134.store(f134, Ordering::Relaxed);
+    G48_F134_SUM.fetch_add(f134, Ordering::Relaxed);
+    if f134 != 0 { G48_F134_NZ.fetch_add(1, Ordering::Relaxed); }
+    let f138 = rq(owner + 0x138);
+    G48_LAST_F138.store(f138 as u64, Ordering::Relaxed);
+    if f138 != 0 { G48_F138_NZ.fetch_add(1, Ordering::Relaxed); }
+    let mut next = rq(owner + 0x488);
+    G48_LAST_F488.store(next as u64, Ordering::Relaxed);
+    if next != 0 { G48_F488_NZ.fetch_add(1, Ordering::Relaxed); }
+    let mut n = 0u64;
+    let mut n128 = 0u64;
+    let mut n90 = 0u64;
+    let mut pose1 = 0u64;
+    let mut posen = 0u64;
+    let mut null78 = 0u64;
+    let mut badinst = 0u64;
+    let mut badpose = 0u64;
+    while next != 0 && n < 64 {
+        let node = next;
+        if !crate::probe::readable(node, 0x480) { break; }
+        let inst = rq(node + 0x128);
+        next = rq(node + 0x478);
+        if inst != 0 {
+            n128 += 1;
+            G48_LAST_INST.store(inst as u64, Ordering::Relaxed);
+            if crate::probe::readable(inst + 0x68, 0x30) {
+                let i90 = rb(inst + 0x90) as u64;
+                G48_LAST_INST90.store(i90, Ordering::Relaxed);
+                n90 += i90;
+                G48_LAST_INST68.store(rq(inst + 0x68) as u64, Ordering::Relaxed);
+                G48_LAST_INST74.store(rd(inst + 0x74) as u64, Ordering::Relaxed);
+                let pose = rq(inst + 0x78);
+                G48_LAST_INST78.store(pose as u64, Ordering::Relaxed);
+                if pose == 0 {
+                    null78 += 1;
+                } else if crate::probe::readable(pose + 0xc, 4) {
+                    let pk = rd(pose + 0xc) as u64;
+                    G48_LAST_POSE.store(pk, Ordering::Relaxed);
+                    if pk == 1 { pose1 += 1; } else { posen += 1; }
+                } else {
+                    badpose += 1;
+                }
+            } else {
+                badinst += 1;
+            }
+        }
+        n += 1;
+        if n >= 64 && next != 0 { G48_TRUNC.fetch_add(1, Ordering::Relaxed); break; }
+    }
+    G48_LAST_NODES.store(n, Ordering::Relaxed);
+    G48_NODES_SUM.fetch_add(n, Ordering::Relaxed);
+    G48_N128_SUM.fetch_add(n128, Ordering::Relaxed);
+    G48_N90_SUM.fetch_add(n90, Ordering::Relaxed);
+    G48_POSE1_N.fetch_add(pose1, Ordering::Relaxed);
+    G48_POSEN_N.fetch_add(posen, Ordering::Relaxed);
+    G48_NULL78.fetch_add(null78, Ordering::Relaxed);
+    G48_BADINST.fetch_add(badinst, Ordering::Relaxed);
+    G48_BADPOSE.fetch_add(badpose, Ordering::Relaxed);
 }
+
+unsafe extern "system" fn hook_48f230(rcx: usize, rdx: usize, r8: usize, r9: usize) -> usize {
+    CNT_48F230.fetch_add(1, Ordering::Relaxed);
+    sample_48f230(rcx);
+    let orig = ORIG_48F230.load(Ordering::SeqCst);
+    if orig == 0 { return 0; }
+    let f: unsafe extern "system" fn(usize, usize, usize, usize) -> usize = std::mem::transmute(orig);
+    f(rcx, rdx, r8, r9)
+}
+// Direct call sites of 0x2699360 in the image (verified against the image): 0x48F39C -> ret 0x48F3A1,
+// 0x48F3D2 -> ret 0x48F3D7, 0x48F406 -> ret 0x48F40B, 0x2699BD6 -> ret 0x2699BDB,
+// 0x269DFF8 -> ret 0x269DFFD. The naked stub only reads the return address and rdx, then jumps on.
 #[unsafe(naked)]
 unsafe extern "system" fn cnt_2699360() {
     core::arch::naked_asm!(
         "lock inc qword ptr [rip + {c}]",
+        "mov r10, qword ptr [rsp]",
+        "sub r10, qword ptr [rip + {base}]",
+        "cmp r10, 0x48F3A1",
+        "je 2f",
+        "cmp r10, 0x48F3D7",
+        "je 3f",
+        "cmp r10, 0x48F40B",
+        "je 4f",
+        "cmp r10, 0x2699BDB",
+        "je 5f",
+        "cmp r10, 0x269DFFD",
+        "je 6f",
+        "lock inc qword ptr [rip + {oth}]",
+        "jmp 7f",
+        "2:",
+        "lock inc qword ptr [rip + {a}]",
+        "jmp 7f",
+        "3:",
+        "lock inc qword ptr [rip + {b}]",
+        "jmp 7f",
+        "4:",
+        "lock inc qword ptr [rip + {f406}]",
+        "jmp 7f",
+        "5:",
+        "lock inc qword ptr [rip + {n9bd6}]",
+        "jmp 7f",
+        "6:",
+        "lock inc qword ptr [rip + {ndff8}]",
+        "7:",
         "test rdx, rdx",
-        "jz 2f",
+        "jz 8f",
         "lock inc qword ptr [rip + {nz}]",
         "jmp qword ptr [rip + {o}]",
-        "2:",
+        "8:",
         "lock inc qword ptr [rip + {z}]",
         "jmp qword ptr [rip + {o}]",
-        c = sym CNT_2699360, z = sym CNT_2699360_Z, nz = sym CNT_2699360_NZ, o = sym ORIG_2699360,
+        c = sym CNT_2699360, base = sym IMAGE_BASE, z = sym CNT_2699360_Z, nz = sym CNT_2699360_NZ,
+        a = sym CNT_269_39C, b = sym CNT_269_3D2, f406 = sym CNT_269_406, n9bd6 = sym CNT_269_9BD6,
+        ndff8 = sym CNT_269_DFF8, oth = sym CNT_269_OTH, o = sym ORIG_2699360,
     );
 }
 #[unsafe(naked)]
@@ -537,18 +705,44 @@ unsafe extern "system" fn cnt_52a68f0() {
 
 fn chain_reset() {
     for c in [&CNT_52A5B60, &CNT_48F230, &CNT_2699360, &CNT_2699360_Z, &CNT_2699360_NZ, &CNT_1DC1FD0, &CNT_491EC0,
-              &CNT_491EC0_48FF70, &CNT_491EC0_1DC1, &CNT_491EC0_OTH, &CNT_52A7BD0, &CNT_48FF70, &CNT_2EB40, &CNT_48EC60, &CNT_52A68F0] {
+              &CNT_491EC0_48FF70, &CNT_491EC0_1DC1, &CNT_491EC0_OTH, &CNT_52A7BD0, &CNT_48FF70, &CNT_2EB40, &CNT_48EC60,
+              &CNT_52A68F0, &CNT_269_39C, &CNT_269_3D2, &CNT_269_406, &CNT_269_9BD6, &CNT_269_DFF8, &CNT_269_OTH,
+              &G48_F134_SUM, &G48_F134_NZ, &G48_F138_NZ, &G48_F488_NZ, &G48_NODES_SUM, &G48_N128_SUM,
+              &G48_N90_SUM, &G48_TRUNC, &G48_LAST_CONT, &G48_LAST_F134, &G48_LAST_F138, &G48_LAST_F488, &G48_LAST_NODES,
+              &G48_LAST_INST, &G48_LAST_INST90, &G48_LAST_INST68, &G48_LAST_INST78, &G48_LAST_INST74, &G48_LAST_POSE,
+              &G48_POSE1_N, &G48_POSEN_N, &G48_NULL78, &G48_BADINST, &G48_BADPOSE, &G48_SKIP, &G48_SAMPLES, &G48_TICK] {
         c.store(0, Ordering::Relaxed);
     }
+    DIAG_CONT.store(0, Ordering::Relaxed);
+    LAST_FULL_MS.store(0, Ordering::Relaxed);
 }
 fn log_chain_once() {
-    let s = format!("deform chain: 52A5B60:{} 52A68F0:{} 48F230:{} 2699360:{} [rdx0:{} nz:{}] 1DC1FD0:{} 491EC0:{} [48FF70:{} 1DC1:{} oth:{}] 52A7BD0:{} 48FF70:{} 2EB40:{} 48EC60:{}",
-        CNT_52A5B60.swap(0, Ordering::Relaxed), CNT_52A68F0.swap(0, Ordering::Relaxed), CNT_48F230.swap(0, Ordering::Relaxed),
+    let c48 = CNT_48F230.swap(0, Ordering::Relaxed);
+    let s = format!("deform chain: 52A5B60:{} 52A68F0:{} 48F230:{} 2699360:{} [rdx0:{} nz:{} | 3A1:{} 3D7:{} 40B:{} 9BDB:{} DFFD:{} oth:{}] 1DC1FD0:{} 491EC0:{} [48FF70:{} 1DC1:{} oth:{}] 52A7BD0:{} 48FF70:{} 2EB40:{} 48EC60:{}",
+        CNT_52A5B60.swap(0, Ordering::Relaxed), CNT_52A68F0.swap(0, Ordering::Relaxed), c48,
         CNT_2699360.swap(0, Ordering::Relaxed), CNT_2699360_Z.swap(0, Ordering::Relaxed), CNT_2699360_NZ.swap(0, Ordering::Relaxed),
+        CNT_269_39C.swap(0, Ordering::Relaxed), CNT_269_3D2.swap(0, Ordering::Relaxed), CNT_269_406.swap(0, Ordering::Relaxed),
+        CNT_269_9BD6.swap(0, Ordering::Relaxed), CNT_269_DFF8.swap(0, Ordering::Relaxed), CNT_269_OTH.swap(0, Ordering::Relaxed),
         CNT_1DC1FD0.swap(0, Ordering::Relaxed), CNT_491EC0.swap(0, Ordering::Relaxed),
         CNT_491EC0_48FF70.swap(0, Ordering::Relaxed), CNT_491EC0_1DC1.swap(0, Ordering::Relaxed), CNT_491EC0_OTH.swap(0, Ordering::Relaxed),
         CNT_52A7BD0.swap(0, Ordering::Relaxed), CNT_48FF70.swap(0, Ordering::Relaxed), CNT_2EB40.swap(0, Ordering::Relaxed), CNT_48EC60.swap(0, Ordering::Relaxed));
     crate::log(&s);
+    let samples = G48_SAMPLES.swap(0, Ordering::Relaxed);
+    let mut g = format!("deform gate (sample 1/4 target): 48F230:{} samples:{} skip:{} f134_sum:{} f134_nz:{} f138_nz:{} f488_nz:{} nodes_sum:{} n128_sum:{} n90_sum:{} pose1:{} poseN:{} null78:{} badinst:{} badpose:{} trunc:{}",
+        c48, samples,
+        G48_SKIP.swap(0, Ordering::Relaxed), G48_F134_SUM.swap(0, Ordering::Relaxed),
+        G48_F134_NZ.swap(0, Ordering::Relaxed), G48_F138_NZ.swap(0, Ordering::Relaxed), G48_F488_NZ.swap(0, Ordering::Relaxed),
+        G48_NODES_SUM.swap(0, Ordering::Relaxed), G48_N128_SUM.swap(0, Ordering::Relaxed), G48_N90_SUM.swap(0, Ordering::Relaxed),
+        G48_POSE1_N.swap(0, Ordering::Relaxed), G48_POSEN_N.swap(0, Ordering::Relaxed), G48_NULL78.swap(0, Ordering::Relaxed),
+        G48_BADINST.swap(0, Ordering::Relaxed), G48_BADPOSE.swap(0, Ordering::Relaxed), G48_TRUNC.swap(0, Ordering::Relaxed));
+    if samples > 0 {
+        g.push_str(&format!(" | last cont {:#x} f134 {} f138 {:#x} f488 {:#x} nodes {} inst {:#x} i90 {} i68 {:#x} i78 {:#x} pose {} i74 {}",
+            G48_LAST_CONT.load(Ordering::Relaxed), G48_LAST_F134.load(Ordering::Relaxed), G48_LAST_F138.load(Ordering::Relaxed),
+            G48_LAST_F488.load(Ordering::Relaxed), G48_LAST_NODES.load(Ordering::Relaxed), G48_LAST_INST.load(Ordering::Relaxed),
+            G48_LAST_INST90.load(Ordering::Relaxed), G48_LAST_INST68.load(Ordering::Relaxed), G48_LAST_INST78.load(Ordering::Relaxed),
+            G48_LAST_POSE.load(Ordering::Relaxed), G48_LAST_INST74.load(Ordering::Relaxed)));
+    }
+    crate::log(&g);
 }
 
 #[inline]
@@ -1460,7 +1654,7 @@ unsafe fn dent_after_solve(container: usize, ret: usize) {
         let hd_us = HOOK_DENT_NS.swap(0, Ordering::Relaxed) / hn / 1000;
         let vq_n = crate::probe::VQ_N.swap(0, Ordering::Relaxed);
         let vq_ms = crate::probe::VQ_NS.swap(0, Ordering::Relaxed) / 1_000_000;
-        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} g_moved [{},{},{},{}] g_cm [{:.2},{:.2},{:.2},{:.2}] dirty {dirty_n} groups {} static {} f4 {f4} f8 {f8} calls {} forces {} p150 {p150:#x} orig_us {ho_us} dent_us {hd_us} vq_ms {vq_ms} vq_n {vq_n}",
+        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} g_moved [{},{},{},{}] g_cm [{:.2},{:.2},{:.2},{:.2}] dirty {dirty_n} groups {} static {} f4 {f4} f8 {f8} calls {} forces {} p150 {p150:#x} orig_us {ho_us} dent_us {hd_us} vq_all_ms {vq_ms} vq_all_n {vq_n}",
             st.ox[0], st.ox[1], st.ox[2], st.ox[3], sat[0], sat[1], sat[2], sat[3], max_a * 100.0,
             st.moved_g[0], st.moved_g[1], st.moved_g[2], st.moved_g[3],
             st.max_g[0] * 100.0, st.max_g[1] * 100.0, st.max_g[2] * 100.0, st.max_g[3] * 100.0,
@@ -1493,43 +1687,110 @@ fn dist3_mm(a: &[f32; 3], b: &[f32; 3]) -> f32 {
     (dx * dx + dy * dy + dz * dz).sqrt() * 1000.0
 }
 
+/// Read-only 1 Hz full snapshot (state + every part): called from apply_hook_inner before
+/// dent_after_solve, so it runs even when env is zero or no part has flag&1 (e.g. after a repair).
+/// Independent of DENT and telemetry; every pointer is validated with probe::readable first.
+unsafe fn maybe_full_snapshot(container: usize) {
+    if !TELEM_ON.load(Ordering::Relaxed) { return; }
+    let now_ms = (crate::beat::now_s() * 1000.0) as u64;
+    let last = LAST_FULL_MS.load(Ordering::Relaxed);
+    if now_ms < last.saturating_add(1000) { return; }
+    if LAST_FULL_MS.compare_exchange(last, now_ms, Ordering::Relaxed, Ordering::Relaxed).is_err() { return; }
+    if container == 0 || !crate::probe::readable(container, 0x160) || !crate::probe::readable(container + 0x290, 0x18) {
+        crate::log("deform state: container unreadable");
+        return;
+    }
+    let f70 = rb(container + OFF_CONT_F70);
+    let f4 = rd(container + OFF_CONT_F4);
+    let f8 = rd(container + OFF_CONT_F8);
+    let ops_n = rd(container + 0x294);
+    let ops_ptr = rq(container + 0x298);
+    let op2a0 = rd(container + 0x2A0);
+    let nparts_raw = rd(container + OFF_CONT_PART_COUNT) as usize;
+    let vcount = rd(container + 0x14C);
+    let mesh = rq(container + OFF_CONT_MESH);
+    let recs = rq(container + OFF_CONT_RECORDS);
+    let p140 = rq(container + OFF_CONT_VERT_WORK);
+    let p150 = rq(container + OFF_CONT_VERT_DONE);
+    let nparts_ok = nparts_raw > 0 && nparts_raw <= 4096;
+    let recs_ok = nparts_ok && recs != 0 && crate::probe::readable(recs, nparts_raw * 0x80);
+    let parts_ptr = if nparts_ok && mesh != 0 && crate::probe::readable(mesh, 0x40) { rq(mesh + 0x30) } else { 0 };
+    let parts_ok = nparts_ok && parts_ptr != 0 && crate::probe::readable(parts_ptr, nparts_raw * 0x16);
+    crate::log(&format!("deform state: cont {container:#x} f70 {f70:#x} f4 {f4:#x} f8 {f8} 2a0 {op2a0} ops_n {ops_n} ops_ptr {ops_ptr:#x} nparts {nparts_raw} vcount {vcount} recs_ok {recs_ok} recs_ptr {recs:#x} p140 {p140:#x} p150 {p150:#x} mesh {mesh:#x} parts {parts_ptr:#x} parts_ok {parts_ok}"));
+    if !parts_ok {
+        crate::log("deform parts: unavailable");
+        return;
+    }
+    let mut line = String::with_capacity(2048);
+    let cap = nparts_raw.min(128);
+    for p in 0..cap {
+        let fl = rb(parts_ptr + p * 0x16);
+        let mut rec_ok = false;
+        let mut abs0 = 0.0f32;
+        let mut abs1 = 0.0f32;
+        if recs_ok {
+            let rec = recs + p * 0x80;
+            let x0 = rf(rec + 0x20); let y0 = rf(rec + 0x24); let z0 = rf(rec + 0x28);
+            let x1 = rf(rec + 0x60); let y1 = rf(rec + 0x64); let z1 = rf(rec + 0x68);
+            abs0 = (x0 * x0 + y0 * y0 + z0 * z0).sqrt() * 1000.0;
+            abs1 = (x1 * x1 + y1 * y1 + z1 * z1).sqrt() * 1000.0;
+            rec_ok = true;
+        }
+        if rec_ok {
+            line.push_str(&format!(" p{}[fl={:#x} abs0={:.1} abs1={:.1}]", p, fl, abs0, abs1));
+        } else {
+            line.push_str(&format!(" p{}[fl={:#x}]", p, fl));
+        }
+    }
+    if nparts_raw > cap { line.push_str(&format!(" (+{} more)", nparts_raw - cap)); }
+    crate::log(&format!("deform parts:{}", line));
+}
+
 /// Read-only 1 Hz telemetry: samples the per-part transform records [cont+0x110] (0x80 bytes/part:
 /// +0x20/+0x30 shift+quat written by 0x52A68F0, +0x60/+0x70 written by 0x490AE0), the vertex
-/// displacement vs bind for the door parts p27..p38 and p0, raw +0xF4 bits before our force, the
-/// [cont+0x70] byte and the call-site breakdown. Never writes game memory.
+/// displacement vs bind for p0, p27..p38 and all flagged parts, raw +0xF4 bits before our force,
+/// the [cont+0x70] byte and the 0x490AE0 call-site breakdown. Never writes game memory.
 unsafe fn telemetry_step(st: &mut DentState, container: usize, nparts: usize, maxv: usize, p140: usize, f4_in: u32) {
-    let f4_out = if crate::probe::readable(container + OFF_CONT_F4, 4) { rd(container + OFF_CONT_F4) } else { 0 };
-    let f70 = if crate::probe::readable(container + OFF_CONT_F70, 1) { rb(container + OFF_CONT_F70) } else { 0 };
-    // Records array pointer: re-read every second; if it changed (reallocation), re-validate once.
+    if container == 0 || !crate::probe::readable(container, 0x160) {
+        crate::log("deform tel: container unreadable");
+        return;
+    }
+    let f4_out = rd(container + OFF_CONT_F4);
+    let f70 = rb(container + OFF_CONT_F70);
+    // Records array pointer: re-read every second; validate before every use.
     let recs_now = rq(container + OFF_CONT_RECORDS);
-    if recs_now != st.recs_ptr {
+    let recs_ok = nparts > 0 && nparts <= 4096 && recs_now != 0 && crate::probe::readable(recs_now, nparts * 0x80);
+    if recs_now != st.recs_ptr || recs_ok != st.recs_ok {
         st.recs_ptr = recs_now;
-        st.recs_ok = recs_now != 0 && crate::probe::readable(recs_now, nparts * 0x80);
+        st.recs_ok = recs_ok;
         st.tel_prev.clear();
     }
+    let p140_ok = p140 != 0 && maxv > 0 && crate::probe::readable(p140, maxv * 0x10);
+    let bind_ok = p140_ok && st.bind_pos.len() >= maxv;
     let c1 = CALL_R1.swap(0, Ordering::Relaxed);
     let c2 = CALL_R2.swap(0, Ordering::Relaxed);
     let c3 = CALL_R3.swap(0, Ordering::Relaxed);
     let co = CALL_RO.swap(0, Ordering::Relaxed);
-    let mut parts: Vec<usize> = Vec::with_capacity(14);
+    let mut parts: Vec<usize> = Vec::with_capacity(32);
     parts.push(0);
     for p in 27..=38usize { if p < nparts { parts.push(p); } }
+    for &(idx, _, _) in &st.flagged {
+        if idx < nparts && !parts.contains(&idx) && parts.len() < 64 { parts.push(idx); }
+    }
     let mut items = String::new();
     let mut cur_prev: Vec<(usize, [f32; 16])> = Vec::with_capacity(parts.len());
     for &p in &parts {
         let mut cur = [0.0f32; 16];
         let mut rec_ok = false;
-        if st.recs_ok && st.recs_ptr != 0 && p < nparts && (p + 1) * 0x80 <= nparts * 0x80 {
-            let rec = st.recs_ptr + p * 0x80;
+        if recs_ok && p < nparts && (p + 1) * 0x80 <= nparts * 0x80 {
+            let rec = recs_now + p * 0x80;
             rec_ok = true;
-            if rec_ok {
-                // record layout: rec+0x20/+0x30 = fit from 0x52A68F0 (shift+quat);
-                // rec+0x60/+0x70 = fit from 0x490AE0 (shift+quat).
-                for k in 0..4 { cur[k] = rf(rec + 0x20 + k * 4); }
-                for k in 0..4 { cur[4 + k] = rf(rec + 0x30 + k * 4); }
-                for k in 0..4 { cur[8 + k] = rf(rec + 0x60 + k * 4); }
-                for k in 0..4 { cur[12 + k] = rf(rec + 0x70 + k * 4); }
-            }
+            // record layout: rec+0x20/+0x30 = fit from 0x52A68F0 (shift+quat);
+            // rec+0x60/+0x70 = fit from 0x490AE0 (shift+quat).
+            for k in 0..4 { cur[k] = rf(rec + 0x20 + k * 4); }
+            for k in 0..4 { cur[4 + k] = rf(rec + 0x30 + k * 4); }
+            for k in 0..4 { cur[8 + k] = rf(rec + 0x60 + k * 4); }
+            for k in 0..4 { cur[12 + k] = rf(rec + 0x70 + k * 4); }
         }
         let prev = st.tel_prev.iter().find(|(idx, _)| *idx == p).map(|(_, v)| *v);
         let mut dsh0 = 0.0f32; let mut dsh1 = 0.0f32; let mut dq0 = 0.0f32; let mut dq1 = 0.0f32;
@@ -1544,28 +1805,31 @@ unsafe fn telemetry_step(st: &mut DentState, container: usize, nparts: usize, ma
         }
         // displacement vs bind for this part
         let mut bind_max = 0.0f32; let mut bind_mean = 0.0f32;
-        if let Some(&(_idx, base, cnt)) = st.flagged.iter().find(|(idx, _, _)| *idx == p) {
-            let mut sum = 0.0f32; let mut n = 0usize;
-            for v in base..base + cnt {
-                if v >= maxv || v >= st.bind_pos.len() { break; }
-                let c = read_v3(p140 + v * 0x10);
-                if !c[0].is_finite() || !c[1].is_finite() || !c[2].is_finite() { continue; }
-                let b = st.bind_pos[v];
-                let d = dist3_mm(&c, &b);
-                if d > bind_max { bind_max = d; }
-                sum += d; n += 1;
+        if bind_ok {
+            if let Some(&(_idx, base, cnt)) = st.flagged.iter().find(|(idx, _, _)| *idx == p) {
+                let mut sum = 0.0f32; let mut n = 0usize;
+                for v in base..base + cnt {
+                    if v >= maxv || v >= st.bind_pos.len() { break; }
+                    let c = read_v3(p140 + v * 0x10);
+                    if !c[0].is_finite() || !c[1].is_finite() || !c[2].is_finite() { continue; }
+                    let b = st.bind_pos[v];
+                    let d = dist3_mm(&c, &b);
+                    if d > bind_max { bind_max = d; }
+                    sum += d; n += 1;
+                }
+                if n > 0 { bind_mean = sum / n as f32; }
             }
-            if n > 0 { bind_mean = sum / n as f32; }
         }
         let abs0 = (cur[0] * cur[0] + cur[1] * cur[1] + cur[2] * cur[2]).sqrt() * 1000.0;
         let abs1 = (cur[8] * cur[8] + cur[9] * cur[9] + cur[10] * cur[10]).sqrt() * 1000.0;
-        if rec_ok && (dsh0 > 0.05 || dsh1 > 0.05 || dq0 > 0.05 || bind_max > 0.3 || abs0 > 0.3 || abs1 > 0.3 || (CANARY_ON.load(Ordering::Relaxed) && p == 0)) {
+        let flagged = st.flagged.iter().any(|(idx, _, _)| *idx == p);
+        if rec_ok && (dsh0 > 0.05 || dsh1 > 0.05 || dq0 > 0.05 || bind_max > 0.3 || abs0 > 0.3 || abs1 > 0.3 || flagged || (CANARY_ON.load(Ordering::Relaxed) && p == 0)) {
             items.push_str(&format!(" p{}[sh0 {:.2} q0 {:.2} sh1 {:.2} q1 {:.2} abs {:.1}/{:.1}mm bind {:.1}/{:.1}]", p, dsh0, dq0, dsh1, dq1, abs0, abs1, bind_max, bind_mean));
         }
     }
     st.tel_prev = cur_prev;
     if items.is_empty() { items.push_str(" none"); }
-    crate::log(&format!("deform tel: recs_ok {} f70 {f70:#x} f4 {f4_in:#x}->{f4_out:#x} calls [fb4:{} e77:{} 46d6:{} oth:{}] rec{}", st.recs_ok, c1, c2, c3, co, items));
+    crate::log(&format!("deform tel: recs_ok {} f70 {f70:#x} f4 {f4_in:#x}->{f4_out:#x} calls [fb4:{} e77:{} 46d6:{} oth:{}] rec{}", recs_ok, c1, c2, c3, co, items));
 }
 
 unsafe extern "system" fn apply_hook_inner(container: usize, rdx: usize, r8: usize, r9: usize, ret: usize) {
@@ -1576,6 +1840,10 @@ unsafe extern "system" fn apply_hook_inner(container: usize, rdx: usize, r8: usi
         f(container, rdx, r8, r9);
     }
     let t1 = Instant::now();
+    // Full 1 Hz snapshot is independent of DENT, env and flagged parts; run it before any fast return.
+    if container != 0 && (DIAG_CONT.load(Ordering::Relaxed) == container || TARGET_CONT.load(Ordering::Relaxed) == container) {
+        let _ = std::panic::catch_unwind(|| maybe_full_snapshot(container));
+    }
     // Fast path for every other vehicle's container: no lock, no work while the effect is off.
     if TARGET_CONT.load(Ordering::Relaxed) == 0 { return; }
     let _ = std::panic::catch_unwind(|| dent_after_solve(container, ret));
@@ -1602,7 +1870,7 @@ unsafe extern "system" fn apply_hook_entry() {
 unsafe fn install_chain(at: &mut usize, image: usize) -> Result<(), String> {
     hook::detour(at, image + 0x52A5B60, &[0x55, 0x41, 0x57, 0x41, 0x56], cnt_52a5b60 as *const () as usize, false, &ORIG_52A5B60, &PATCHES)?;
     hook::detour(at, image + 0x52A68F0, &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], cnt_52a68f0 as *const () as usize, false, &ORIG_52A68F0, &PATCHES)?;
-    hook::detour(at, image + 0x48F230, &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], cnt_48f230 as *const () as usize, false, &ORIG_48F230, &PATCHES)?;
+    hook::detour(at, image + 0x48F230, &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], hook_48f230 as *const () as usize, false, &ORIG_48F230, &PATCHES)?;
     hook::detour(at, image + 0x2699360, &[0x55, 0x41, 0x57, 0x41, 0x56], cnt_2699360 as *const () as usize, false, &ORIG_2699360, &PATCHES)?;
     hook::detour(at, image + 0x1DC1FD0, &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], cnt_1dc1fd0 as *const () as usize, false, &ORIG_1DC1FD0, &PATCHES)?;
     hook::detour(at, image + 0x491EC0, &[0x55, 0x41, 0x57, 0x41, 0x56], cnt_491ec0 as *const () as usize, false, &ORIG_491EC0, &PATCHES)?;
@@ -1660,7 +1928,7 @@ pub unsafe fn install(image: usize) -> Result<(), String> {
             }
         });
     }
-    crate::log(&format!("deform: vertex hook installed at 0x490AE0 (v1.1.2 core, upload every {up} ms; chain counters 9 hooks; flags fg={fg_fix} beat={beat_fix} susp={susp_fix} ensure_cont={ensure_cont} canary={canary} telemetry={telem} damage_skip={dmg_skip})"));
+    crate::log(&format!("deform: vertex hook installed at 0x490AE0 (v1.1.2 core, upload every {up} ms; chain counters 10 hooks + 48F230 gate + all-part snapshot; flags fg={fg_fix} beat={beat_fix} susp={susp_fix} ensure_cont={ensure_cont} canary={canary} telemetry={telem} damage_skip={dmg_skip})"));
     Ok(())
 }
 
@@ -1997,6 +2265,7 @@ pub fn op_cmd(payload: &str) {
         let prev = TARGET_CONT.swap(container, Ordering::Relaxed);
         if prev != 0 && prev != container { ENV_BITS.store(0, Ordering::Relaxed); }
         TARGET_CONT.store(container, Ordering::Relaxed);
+        DIAG_CONT.store(container, Ordering::Relaxed);
         ENV_BITS.store(env.to_bits(), Ordering::Relaxed);
         // NOTE: the game's own deformScale/weight update (0x57272B0) is NOT called any more: the
         // weights it rebuilds are not what moves the vertices (our hook writes them directly) and
@@ -2008,6 +2277,7 @@ pub fn op_cmd(payload: &str) {
             let op_n = OP_N.swap(0, Ordering::Relaxed).max(1);
             let op_us = OP_NS.swap(0, Ordering::Relaxed) / op_n / 1000;
             crate::log(&format!("deform op: env {:.2} cont {container:#x} state0 {s0:#x} ops {ops} f4 {f4:#x} vcount {vcount} op_us {op_us} n {}", env, op_n));
+            maybe_full_snapshot(container);
         }
     }
     OP_NS.fetch_add(t_op.elapsed().as_nanos() as u64, Ordering::Relaxed);
