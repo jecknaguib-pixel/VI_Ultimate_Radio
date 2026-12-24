@@ -297,7 +297,6 @@ static ORIG_G_XFORM: AtomicUsize = AtomicUsize::new(0);
 static ORIG_G_SNAP: AtomicUsize = AtomicUsize::new(0);
 static ORIG_G_DEFOPS: AtomicUsize = AtomicUsize::new(0);
 static ORIG_G_SYNC2: AtomicUsize = AtomicUsize::new(0);
-static ORIG_G_OWNER: AtomicUsize = AtomicUsize::new(0);
 static PENDING_CONT: AtomicUsize = AtomicUsize::new(0);
 static OWNER_TID: AtomicU32 = AtomicU32::new(0);
 static GUARD_OFF_THREAD: AtomicU64 = AtomicU64::new(0);
@@ -319,7 +318,7 @@ static INJECT_ACTIVE: AtomicU32 = AtomicU32::new(0);
 /// a guard finishing must NOT re-apply our kept delta over the game's in-progress damage/records.
 static UPDATE_ACTIVE_CONT: AtomicUsize = AtomicUsize::new(0);
 /// Per-guard slow-path hit counters (handy to spot over-broad guards).
-static GUARD_HITS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+static GUARD_HITS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 
 struct InjectActiveGuard;
 impl Drop for InjectActiveGuard {
@@ -1657,7 +1656,7 @@ unsafe fn guard_call(orig: &AtomicUsize, gid: usize, a: usize, b: usize, c: usiz
         }
         return;
     }
-    if gid < 8 { GUARD_HITS[gid].fetch_add(1, Ordering::Relaxed); }
+    if gid < 7 { GUARD_HITS[gid].fetch_add(1, Ordering::Relaxed); }
     let owner = OWNER_TID.load(Ordering::Relaxed);
     if owner != 0 && current_tid() != owner { GUARD_OFF_THREAD.fetch_add(1, Ordering::Relaxed); }
     // v1.1.5 semantics: strip whenever our target delta is pending, regardless of the thread or
@@ -1683,7 +1682,6 @@ extern "system" fn guard_transform(a: usize, b: usize, c: usize, d: usize) { uns
 extern "system" fn guard_snapshot(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_SNAP, 4, a, b, c, d) } }
 extern "system" fn guard_defops(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_DEFOPS, 5, a, b, c, d) } }
 extern "system" fn guard_damage_sync2(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_SYNC2, 6, a, b, c, d) } }
-extern "system" fn guard_owner(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_OWNER, 7, a, b, c, d) } }
 
 /// 0x52A5E00 entry (rcx=container): strip the previous frame's delta before the game's damage,
 /// pose-fit and 0x490AE0 steps, clear our +0xF4 bit0 (never the game's bit2), then run original.
@@ -2093,7 +2091,7 @@ unsafe fn inject_at_update(container: usize) {
     }
     st.moved = moved;
     if st.last_log.elapsed() >= Duration::from_secs(1) {
-        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} dirty {dirty_n} groups {} static {} f4 {f4} f8 {f8} calls {} forces {} applied {} applied_cont {:#x} spd {:.2} off_thread {} strip_mis {} ghit [{},{},{},{},{},{},{},{}]",
+        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} dirty {dirty_n} groups {} static {} f4 {f4} f8 {f8} calls {} forces {} applied {} applied_cont {:#x} spd {:.2} off_thread {} strip_mis {} ghit [{},{},{},{},{},{},{}]",
             st.ox[0], st.ox[1], st.ox[2], st.ox[3], sat[0], sat[1], sat[2], sat[3], max_a * 100.0,
             st.groups, st.static_parts, st.calls, st.forces, st.applied, PENDING_CONT.load(Ordering::Relaxed),
             f32::from_bits(SPD_BITS.load(Ordering::Relaxed)), GUARD_OFF_THREAD.swap(0, Ordering::Relaxed),
@@ -2101,7 +2099,7 @@ unsafe fn inject_at_update(container: usize) {
             GUARD_HITS[0].swap(0, Ordering::Relaxed), GUARD_HITS[1].swap(0, Ordering::Relaxed),
             GUARD_HITS[2].swap(0, Ordering::Relaxed), GUARD_HITS[3].swap(0, Ordering::Relaxed),
             GUARD_HITS[4].swap(0, Ordering::Relaxed), GUARD_HITS[5].swap(0, Ordering::Relaxed),
-            GUARD_HITS[6].swap(0, Ordering::Relaxed), GUARD_HITS[7].swap(0, Ordering::Relaxed));
+            GUARD_HITS[6].swap(0, Ordering::Relaxed));
         if st.last_msg != msg {
             st.last_log = Instant::now(); st.last_msg = msg.clone();
             crate::log(&msg);
@@ -2370,7 +2368,7 @@ pub unsafe fn install(image: usize) -> Result<(), String> {
             &[0x55, 0x41, 0x57, 0x41, 0x56],
             entry_hook as *const () as usize, false, &ORIG_UPD_ENTRY, &PATCHES)?;
         // Guards for external +0x140 readers/writers. Optional: a mismatch is logged, not fatal.
-        let guards: [(&str, usize, &[u8], usize, &AtomicUsize); 8] = [
+        let guards: [(&str, usize, &[u8], usize, &AtomicUsize); 7] = [
             ("0x54F43F0", 0x54F43F0, &[0x55, 0x41, 0x57, 0x41, 0x56], guard_solve as *const () as usize, &ORIG_G_SOLVE),
             ("0x238170", 0x238170, &[0x55, 0x41, 0x57, 0x41, 0x56], guard_collision as *const () as usize, &ORIG_G_COLL),
             ("0x1C850F0", 0x1C850F0, &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], guard_damage_sync as *const () as usize, &ORIG_G_SYNC),
@@ -2379,8 +2377,6 @@ pub unsafe fn install(image: usize) -> Result<(), String> {
             ("0x48EC60", 0x48EC60, &[0x56, 0x48, 0x83, 0xEC, 0x20], guard_defops as *const () as usize, &ORIG_G_DEFOPS),
             // v1.1.5 guarded 0x1C84EA0 as the damage sync; keep both it and the inner 0x1C850F0.
             ("0x1C84EA0", 0x1C84EA0, &[0x41, 0x57, 0x41, 0x56, 0x56], guard_damage_sync2 as *const () as usize, &ORIG_G_SYNC2),
-            // Owner follow-up update that also touches +0x140 on some vehicles/frames.
-            ("0x2EB40", 0x2EB40, &[0x55, 0x41, 0x57, 0x41, 0x56], guard_owner as *const () as usize, &ORIG_G_OWNER),
         ];
         let mut guards_ok = 0u32;
         for (name, rva, pro, f, orig) in guards {
@@ -2399,7 +2395,7 @@ pub unsafe fn install(image: usize) -> Result<(), String> {
             crate::log(&format!("deform: inject hook failed ({e}); rolled back {n} hook(s)"));
             return Err(e);
         }
-        crate::log(&format!("deform: visibility handoff installed (0x52A5E00 entry + 0x52A5FB8 inject), +0x140 guards: {guards_ok}/8"));
+        crate::log(&format!("deform: visibility handoff installed (0x52A5E00 entry + 0x52A5FB8 inject), +0x140 guards: {guards_ok}/7"));
         Ok(())
     })();
     if let Err(e) = res {
