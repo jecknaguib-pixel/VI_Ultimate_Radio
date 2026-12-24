@@ -315,6 +315,11 @@ static SKIP_INJECT_CONT: AtomicUsize = AtomicUsize::new(0);
 static ENTRY_WINDOW_CONT: AtomicUsize = AtomicUsize::new(0);
 /// 1 while inject_at_update is writing state; guards must take the slow path then.
 static INJECT_ACTIVE: AtomicU32 = AtomicU32::new(0);
+/// Target container whose 0x52A5E00 update is currently running (entry..inject site). While set,
+/// a guard finishing must NOT re-apply our kept delta over the game's in-progress damage/records.
+static UPDATE_ACTIVE_CONT: AtomicUsize = AtomicUsize::new(0);
+/// Per-guard slow-path hit counters (handy to spot over-broad guards).
+static GUARD_HITS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 
 struct InjectActiveGuard;
 impl Drop for InjectActiveGuard {
@@ -1622,6 +1627,14 @@ unsafe fn guard_strip() -> (bool, usize) {
 
 unsafe fn guard_reapply_unlocked(st: &mut DentState) {
     if GUARD_STRIPPED.swap(0, Ordering::SeqCst) == 0 { return; }
+    if UPDATE_ACTIVE_CONT.load(Ordering::SeqCst) != 0 {
+        // 0x52A5E00 is in the middle of its damage/records/solver work: writing the old delta
+        // back now would corrupt that work. Drop the kept delta; the next update injects fresh.
+        for d in st.last_delta.iter_mut() { *d = [0.0; 3]; }
+        for d in st.last_written.iter_mut() { *d = [0.0; 3]; }
+        PENDING_CONT.store(0, Ordering::SeqCst);
+        return;
+    }
     if st.applied || st.container == 0 { return; }
     if !st.last_delta.iter().any(|d| d[0] != 0.0 || d[1] != 0.0 || d[2] != 0.0) { return; }
     // Guarded writers may recreate container+0x140; re-read and re-validate the pointer before
@@ -1631,10 +1644,10 @@ unsafe fn guard_reapply_unlocked(st: &mut DentState) {
     reapply_locked(st);
 }
 
-unsafe fn guard_call(orig: &AtomicUsize, a: usize, b: usize, c: usize, d: usize) {
+unsafe fn guard_call(orig: &AtomicUsize, gid: usize, a: usize, b: usize, c: usize, d: usize) {
     if PENDING_CONT.load(Ordering::SeqCst) == 0 && GUARD_ACTIVE.load(Ordering::SeqCst) == 0
         && ENTRY_WINDOW_CONT.load(Ordering::SeqCst) == 0 && INJECT_ACTIVE.load(Ordering::SeqCst) == 0
-        && PENDING_CONT.load(Ordering::SeqCst) == 0 {
+        && UPDATE_ACTIVE_CONT.load(Ordering::SeqCst) == 0 && PENDING_CONT.load(Ordering::SeqCst) == 0 {
         // The second PENDING read pairs with the guard-exit order (PENDING restored before
         // GUARD_ACTIVE drops to zero): if a guard just re-applied the delta, we see PENDING != 0.
         let op = orig.load(Ordering::SeqCst);
@@ -1644,6 +1657,7 @@ unsafe fn guard_call(orig: &AtomicUsize, a: usize, b: usize, c: usize, d: usize)
         }
         return;
     }
+    if gid < 8 { GUARD_HITS[gid].fetch_add(1, Ordering::Relaxed); }
     let owner = OWNER_TID.load(Ordering::Relaxed);
     if owner != 0 && current_tid() != owner { GUARD_OFF_THREAD.fetch_add(1, Ordering::Relaxed); }
     // v1.1.5 semantics: strip whenever our target delta is pending, regardless of the thread or
@@ -1662,14 +1676,14 @@ unsafe fn guard_call(orig: &AtomicUsize, a: usize, b: usize, c: usize, d: usize)
     GUARD_ACTIVE.store(left, Ordering::SeqCst);
 }
 
-extern "system" fn guard_solve(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_SOLVE, a, b, c, d) } }
-extern "system" fn guard_collision(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_COLL, a, b, c, d) } }
-extern "system" fn guard_damage_sync(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_SYNC, a, b, c, d) } }
-extern "system" fn guard_transform(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_XFORM, a, b, c, d) } }
-extern "system" fn guard_snapshot(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_SNAP, a, b, c, d) } }
-extern "system" fn guard_defops(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_DEFOPS, a, b, c, d) } }
-extern "system" fn guard_damage_sync2(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_SYNC2, a, b, c, d) } }
-extern "system" fn guard_owner(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_OWNER, a, b, c, d) } }
+extern "system" fn guard_solve(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_SOLVE, 0, a, b, c, d) } }
+extern "system" fn guard_collision(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_COLL, 1, a, b, c, d) } }
+extern "system" fn guard_damage_sync(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_SYNC, 2, a, b, c, d) } }
+extern "system" fn guard_transform(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_XFORM, 3, a, b, c, d) } }
+extern "system" fn guard_snapshot(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_SNAP, 4, a, b, c, d) } }
+extern "system" fn guard_defops(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_DEFOPS, 5, a, b, c, d) } }
+extern "system" fn guard_damage_sync2(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_SYNC2, 6, a, b, c, d) } }
+extern "system" fn guard_owner(a: usize, b: usize, c: usize, d: usize) { unsafe { guard_call(&ORIG_G_OWNER, 7, a, b, c, d) } }
 
 /// 0x52A5E00 entry (rcx=container): strip the previous frame's delta before the game's damage,
 /// pose-fit and 0x490AE0 steps, clear our +0xF4 bit0 (never the game's bit2), then run original.
@@ -1677,6 +1691,7 @@ extern "system" fn entry_hook(container: usize, a2: usize, a3: usize, a4: usize)
     unsafe {
         if container != 0 && (TARGET_CONT.load(Ordering::Relaxed) == container || PENDING_CONT.load(Ordering::Relaxed) == container) {
             OWNER_TID.store(current_tid(), Ordering::Relaxed);
+            UPDATE_ACTIVE_CONT.store(container, Ordering::SeqCst);
             let mut st = match DENT.lock() { Ok(g) => g, Err(p) => p.into_inner() };
             if GUARD_ACTIVE.load(Ordering::SeqCst) > 0 {
                 // A guarded game call currently owns the clean work array; leave its kept delta
@@ -1741,6 +1756,9 @@ unsafe fn inject_at_update(container: usize) {
     let _inj_active = InjectActiveGuard;
     let target = TARGET_CONT.load(Ordering::Relaxed);
     let mut st = match DENT.lock() { Ok(g) => g, Err(p) => p.into_inner() };
+    if UPDATE_ACTIVE_CONT.load(Ordering::SeqCst) == container {
+        UPDATE_ACTIVE_CONT.store(0, Ordering::SeqCst);
+    }
     if ENTRY_WINDOW_CONT.load(Ordering::SeqCst) == container {
         ENTRY_WINDOW_CONT.store(0, Ordering::SeqCst);
     }
@@ -2075,11 +2093,15 @@ unsafe fn inject_at_update(container: usize) {
     }
     st.moved = moved;
     if st.last_log.elapsed() >= Duration::from_secs(1) {
-        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} dirty {dirty_n} groups {} static {} f4 {f4} f8 {f8} calls {} forces {} applied {} applied_cont {:#x} spd {:.2} off_thread {} strip_mis {}",
+        let msg = format!("deform hook: cont {container:#x} env {env:.2} sub {sub:.2} kick {kick:.2} click {click:.2} beat {beat:.2} punch {punch:.2} x [{:.2},{:.2},{:.2},{:.2}] sat [{:.2},{:.2},{:.2},{:.2}] str {strn:.2} moved {moved} max_cm {:.2} dirty {dirty_n} groups {} static {} f4 {f4} f8 {f8} calls {} forces {} applied {} applied_cont {:#x} spd {:.2} off_thread {} strip_mis {} ghit [{},{},{},{},{},{},{},{}]",
             st.ox[0], st.ox[1], st.ox[2], st.ox[3], sat[0], sat[1], sat[2], sat[3], max_a * 100.0,
             st.groups, st.static_parts, st.calls, st.forces, st.applied, PENDING_CONT.load(Ordering::Relaxed),
             f32::from_bits(SPD_BITS.load(Ordering::Relaxed)), GUARD_OFF_THREAD.swap(0, Ordering::Relaxed),
-            STRIP_MIS.swap(0, Ordering::Relaxed));
+            STRIP_MIS.swap(0, Ordering::Relaxed),
+            GUARD_HITS[0].swap(0, Ordering::Relaxed), GUARD_HITS[1].swap(0, Ordering::Relaxed),
+            GUARD_HITS[2].swap(0, Ordering::Relaxed), GUARD_HITS[3].swap(0, Ordering::Relaxed),
+            GUARD_HITS[4].swap(0, Ordering::Relaxed), GUARD_HITS[5].swap(0, Ordering::Relaxed),
+            GUARD_HITS[6].swap(0, Ordering::Relaxed), GUARD_HITS[7].swap(0, Ordering::Relaxed));
         if st.last_msg != msg {
             st.last_log = Instant::now(); st.last_msg = msg.clone();
             crate::log(&msg);
@@ -2113,6 +2135,7 @@ unsafe fn strip_delta(st: &mut DentState) {
     if TARGET_CONT.load(Ordering::Relaxed) == cont { TARGET_CONT.store(0, Ordering::Relaxed); }
     if ENTRY_WINDOW_CONT.load(Ordering::Relaxed) == cont { ENTRY_WINDOW_CONT.store(0, Ordering::Relaxed); }
     if SKIP_INJECT_CONT.load(Ordering::Relaxed) == cont { SKIP_INJECT_CONT.store(0, Ordering::Relaxed); }
+    if UPDATE_ACTIVE_CONT.load(Ordering::Relaxed) == cont { UPDATE_ACTIVE_CONT.store(0, Ordering::Relaxed); }
     GUARD_STRIPPED.store(0, Ordering::SeqCst);
 }
 
@@ -2339,6 +2362,7 @@ pub unsafe fn install(image: usize) -> Result<(), String> {
     SKIP_INJECT_CONT.store(0, Ordering::SeqCst);
     ENTRY_WINDOW_CONT.store(0, Ordering::SeqCst);
     INJECT_ACTIVE.store(0, Ordering::SeqCst);
+    UPDATE_ACTIVE_CONT.store(0, Ordering::SeqCst);
     let mut at = hook::near_page(image).ok_or("no free page near image")?;
     let res = (|| -> Result<(), String> {
         // Entry of 0x52A5E00 (short atomic push prefix; the displaced bytes stay in the trampoline).
@@ -2420,6 +2444,7 @@ pub fn teardown() {
     SKIP_INJECT_CONT.store(0, Ordering::SeqCst);
     ENTRY_WINDOW_CONT.store(0, Ordering::SeqCst);
     INJECT_ACTIVE.store(0, Ordering::SeqCst);
+    UPDATE_ACTIVE_CONT.store(0, Ordering::SeqCst);
     crate::log(&format!("deform: visibility hooks removed ({n})"));
 }
 
