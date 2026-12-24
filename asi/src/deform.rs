@@ -427,6 +427,7 @@ static SUSP_FIX_ON: AtomicBool = AtomicBool::new(false);
 static ENSURE_CONT_ON: AtomicBool = AtomicBool::new(false);
 static CANARY_ON: AtomicBool = AtomicBool::new(false);
 static TELEM_ON: AtomicBool = AtomicBool::new(true);
+static DAMAGE_SKIP_ON: AtomicBool = AtomicBool::new(false);
 
 // Telemetry: call-site breakdown of our 0x490AE0 hook (return address - image base).
 static IMAGE_BASE: AtomicUsize = AtomicUsize::new(0);
@@ -435,6 +436,114 @@ static CALL_R2: AtomicU64 = AtomicU64::new(0); // 0x5239E77 (from 0x5239BD0)
 static CALL_R3: AtomicU64 = AtomicU64::new(0); // 0x54F46D6 (from 0x54F43F0)
 static CALL_RO: AtomicU64 = AtomicU64::new(0); // any other caller
 static CREATE_TRY: LazyLock<Mutex<(usize, u32, Instant)>> = LazyLock::new(|| Mutex::new((0, 0, Instant::now() - Duration::from_secs(99))));
+
+// Read-only call-chain counters for the stationary-render diagnosis. Each hook is a tiny naked stub:
+// lock-increment the counter(s), then jump to the original via its trampoline; no register, xmm or
+// stack state is touched, so game behaviour is unchanged.
+static CNT_52A5B60: AtomicU64 = AtomicU64::new(0);
+static CNT_48F230: AtomicU64 = AtomicU64::new(0);
+static CNT_2699360: AtomicU64 = AtomicU64::new(0);
+static CNT_2699360_Z: AtomicU64 = AtomicU64::new(0);
+static CNT_2699360_NZ: AtomicU64 = AtomicU64::new(0);
+static CNT_1DC1FD0: AtomicU64 = AtomicU64::new(0);
+static CNT_491EC0: AtomicU64 = AtomicU64::new(0);
+static CNT_491EC0_48FF70: AtomicU64 = AtomicU64::new(0);
+static CNT_491EC0_1DC1: AtomicU64 = AtomicU64::new(0);
+static CNT_491EC0_OTH: AtomicU64 = AtomicU64::new(0);
+static CNT_52A7BD0: AtomicU64 = AtomicU64::new(0);
+static CNT_48FF70: AtomicU64 = AtomicU64::new(0);
+static CNT_2EB40: AtomicU64 = AtomicU64::new(0);
+static CNT_48EC60: AtomicU64 = AtomicU64::new(0);
+static ORIG_52A5B60: AtomicUsize = AtomicUsize::new(0);
+static ORIG_48F230: AtomicUsize = AtomicUsize::new(0);
+static ORIG_2699360: AtomicUsize = AtomicUsize::new(0);
+static ORIG_1DC1FD0: AtomicUsize = AtomicUsize::new(0);
+static ORIG_491EC0: AtomicUsize = AtomicUsize::new(0);
+static ORIG_52A7BD0: AtomicUsize = AtomicUsize::new(0);
+static ORIG_48FF70: AtomicUsize = AtomicUsize::new(0);
+static ORIG_2EB40: AtomicUsize = AtomicUsize::new(0);
+static ORIG_48EC60: AtomicUsize = AtomicUsize::new(0);
+static CHAIN_THREAD: AtomicBool = AtomicBool::new(false);
+
+#[unsafe(naked)]
+unsafe extern "system" fn cnt_52a5b60() {
+    core::arch::naked_asm!("lock inc qword ptr [rip + {c}]", "jmp qword ptr [rip + {o}]", c = sym CNT_52A5B60, o = sym ORIG_52A5B60);
+}
+#[unsafe(naked)]
+unsafe extern "system" fn cnt_48f230() {
+    core::arch::naked_asm!("lock inc qword ptr [rip + {c}]", "jmp qword ptr [rip + {o}]", c = sym CNT_48F230, o = sym ORIG_48F230);
+}
+#[unsafe(naked)]
+unsafe extern "system" fn cnt_2699360() {
+    core::arch::naked_asm!(
+        "lock inc qword ptr [rip + {c}]",
+        "test rdx, rdx",
+        "jz 2f",
+        "lock inc qword ptr [rip + {nz}]",
+        "jmp qword ptr [rip + {o}]",
+        "2:",
+        "lock inc qword ptr [rip + {z}]",
+        "jmp qword ptr [rip + {o}]",
+        c = sym CNT_2699360, z = sym CNT_2699360_Z, nz = sym CNT_2699360_NZ, o = sym ORIG_2699360,
+    );
+}
+#[unsafe(naked)]
+unsafe extern "system" fn cnt_1dc1fd0() {
+    core::arch::naked_asm!("lock inc qword ptr [rip + {c}]", "jmp qword ptr [rip + {o}]", c = sym CNT_1DC1FD0, o = sym ORIG_1DC1FD0);
+}
+#[unsafe(naked)]
+unsafe extern "system" fn cnt_491ec0() {
+    core::arch::naked_asm!(
+        "lock inc qword ptr [rip + {c}]",
+        "mov r11, qword ptr [rsp]",
+        "sub r11, qword ptr [rip + {base}]",
+        "cmp r11, 0x490127",
+        "je 2f",
+        "cmp r11, 0x1DC21E2",
+        "je 3f",
+        "lock inc qword ptr [rip + {oth}]",
+        "jmp qword ptr [rip + {o}]",
+        "2:",
+        "lock inc qword ptr [rip + {a}]",
+        "jmp qword ptr [rip + {o}]",
+        "3:",
+        "lock inc qword ptr [rip + {b}]",
+        "jmp qword ptr [rip + {o}]",
+        c = sym CNT_491EC0, base = sym IMAGE_BASE, a = sym CNT_491EC0_48FF70, b = sym CNT_491EC0_1DC1, oth = sym CNT_491EC0_OTH, o = sym ORIG_491EC0,
+    );
+}
+#[unsafe(naked)]
+unsafe extern "system" fn cnt_52a7bd0() {
+    core::arch::naked_asm!("lock inc qword ptr [rip + {c}]", "jmp qword ptr [rip + {o}]", c = sym CNT_52A7BD0, o = sym ORIG_52A7BD0);
+}
+#[unsafe(naked)]
+unsafe extern "system" fn cnt_48ff70() {
+    core::arch::naked_asm!("lock inc qword ptr [rip + {c}]", "jmp qword ptr [rip + {o}]", c = sym CNT_48FF70, o = sym ORIG_48FF70);
+}
+#[unsafe(naked)]
+unsafe extern "system" fn cnt_2eb40() {
+    core::arch::naked_asm!("lock inc qword ptr [rip + {c}]", "jmp qword ptr [rip + {o}]", c = sym CNT_2EB40, o = sym ORIG_2EB40);
+}
+#[unsafe(naked)]
+unsafe extern "system" fn cnt_48ec60() {
+    core::arch::naked_asm!("lock inc qword ptr [rip + {c}]", "jmp qword ptr [rip + {o}]", c = sym CNT_48EC60, o = sym ORIG_48EC60);
+}
+
+fn chain_reset() {
+    for c in [&CNT_52A5B60, &CNT_48F230, &CNT_2699360, &CNT_2699360_Z, &CNT_2699360_NZ, &CNT_1DC1FD0, &CNT_491EC0,
+              &CNT_491EC0_48FF70, &CNT_491EC0_1DC1, &CNT_491EC0_OTH, &CNT_52A7BD0, &CNT_48FF70, &CNT_2EB40, &CNT_48EC60] {
+        c.store(0, Ordering::Relaxed);
+    }
+}
+fn log_chain_once() {
+    let s = format!("deform chain: 52A5B60:{} 48F230:{} 2699360:{} [rdx0:{} nz:{}] 1DC1FD0:{} 491EC0:{} [48FF70:{} 1DC1:{} oth:{}] 52A7BD0:{} 48FF70:{} 2EB40:{} 48EC60:{}",
+        CNT_52A5B60.swap(0, Ordering::Relaxed), CNT_48F230.swap(0, Ordering::Relaxed),
+        CNT_2699360.swap(0, Ordering::Relaxed), CNT_2699360_Z.swap(0, Ordering::Relaxed), CNT_2699360_NZ.swap(0, Ordering::Relaxed),
+        CNT_1DC1FD0.swap(0, Ordering::Relaxed), CNT_491EC0.swap(0, Ordering::Relaxed),
+        CNT_491EC0_48FF70.swap(0, Ordering::Relaxed), CNT_491EC0_1DC1.swap(0, Ordering::Relaxed), CNT_491EC0_OTH.swap(0, Ordering::Relaxed),
+        CNT_52A7BD0.swap(0, Ordering::Relaxed), CNT_48FF70.swap(0, Ordering::Relaxed), CNT_2EB40.swap(0, Ordering::Relaxed), CNT_48EC60.swap(0, Ordering::Relaxed));
+    crate::log(&s);
+}
 
 #[inline]
 unsafe fn read_v3(p: usize) -> [f32; 3] {
@@ -952,10 +1061,12 @@ unsafe fn build_weights(st: &mut DentState, p140: usize, maxv: usize, flagged: &
     st.bind_pos = weight_pos;
     st.bind_ok = src == "bind";
     st.damaged.clear();
-    refresh_damaged(st, p140, maxv);
-    st.last_damage = Instant::now();
-    if !st.bind_ok {
-        crate::log("deform damaged: detection disabled (bind pose array unavailable, src=work)");
+    if DAMAGE_SKIP_ON.load(Ordering::Relaxed) {
+        refresh_damaged(st, p140, maxv);
+        st.last_damage = Instant::now();
+        if !st.bind_ok {
+            crate::log("deform damaged: detection disabled (bind pose array unavailable, src=work)");
+        }
     }
     st.canary.clear();
     if CANARY_ON.load(Ordering::Relaxed) {
@@ -1136,8 +1247,8 @@ unsafe fn dent_after_solve(container: usize, ret: usize) {
         st.last_force = None;
     }
     let now = Instant::now();
-    // Damaged-part detection: four times per second, independent of the telemetry flag.
-    if st.last_damage.elapsed() >= Duration::from_millis(250) {
+    // Damaged-part skip (off by default): four checks per second, independent of telemetry.
+    if DAMAGE_SKIP_ON.load(Ordering::Relaxed) && st.last_damage.elapsed() >= Duration::from_millis(250) {
         st.last_damage = now;
         refresh_damaged(&mut st, p140, maxv);
     }
@@ -1481,40 +1592,79 @@ unsafe extern "system" fn apply_hook_entry() {
     );
 }
 
-/// Install the 0x490AE0 entry detour. Prologue: push rbp; push r15; push r14; push r13; push r12;
-/// push rsi; push rdi; push rbx (12 bytes, position-independent).
+/// Read-only call-chain counters: 5-6 byte whole-instruction push prefixes keep every site patch atomic.
+unsafe fn install_chain(at: &mut usize, image: usize) -> Result<(), String> {
+    hook::detour(at, image + 0x52A5B60, &[0x55, 0x41, 0x57, 0x41, 0x56], cnt_52a5b60 as *const () as usize, false, &ORIG_52A5B60, &PATCHES)?;
+    hook::detour(at, image + 0x48F230, &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], cnt_48f230 as *const () as usize, false, &ORIG_48F230, &PATCHES)?;
+    hook::detour(at, image + 0x2699360, &[0x55, 0x41, 0x57, 0x41, 0x56], cnt_2699360 as *const () as usize, false, &ORIG_2699360, &PATCHES)?;
+    hook::detour(at, image + 0x1DC1FD0, &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], cnt_1dc1fd0 as *const () as usize, false, &ORIG_1DC1FD0, &PATCHES)?;
+    hook::detour(at, image + 0x491EC0, &[0x55, 0x41, 0x57, 0x41, 0x56], cnt_491ec0 as *const () as usize, false, &ORIG_491EC0, &PATCHES)?;
+    hook::detour(at, image + 0x52A7BD0, &[0x55, 0x41, 0x57, 0x41, 0x56], cnt_52a7bd0 as *const () as usize, false, &ORIG_52A7BD0, &PATCHES)?;
+    hook::detour(at, image + 0x48FF70, &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], cnt_48ff70 as *const () as usize, false, &ORIG_48FF70, &PATCHES)?;
+    hook::detour(at, image + 0x2EB40, &[0x55, 0x41, 0x57, 0x41, 0x56], cnt_2eb40 as *const () as usize, false, &ORIG_2EB40, &PATCHES)?;
+    hook::detour(at, image + 0x48EC60, &[0x56, 0x48, 0x83, 0xEC, 0x20], cnt_48ec60 as *const () as usize, false, &ORIG_48EC60, &PATCHES)?;
+    Ok(())
+}
+
+/// Install the 0x490AE0 entry detour (5-byte atomic push prefix) plus the read-only chain counters.
 pub unsafe fn install(image: usize) -> Result<(), String> {
     if INSTALLED.load(Ordering::SeqCst) { return Ok(()); }
+    IMAGE_BASE.store(image, Ordering::SeqCst);
+    if let Ok(mut p) = PATCHES.lock() { p.clear(); }
+    chain_reset();
     let mut at = hook::near_page(image).ok_or("no free page near image")?;
-    hook::detour(&mut at, image + FN_APPLY_VERTS,
-        &[0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53],
-        apply_hook_entry as *const () as usize, false, &ORIG_APPLY, &PATCHES)?;
-    IMAGE_BASE.store(image, Ordering::Relaxed);
+    let res = (|| -> Result<(), String> {
+        hook::detour(&mut at, image + FN_APPLY_VERTS,
+            &[0x55, 0x41, 0x57, 0x41, 0x56],
+            apply_hook_entry as *const () as usize, false, &ORIG_APPLY, &PATCHES)?;
+        install_chain(&mut at, image)
+    })();
+    if let Err(e) = res {
+        let n = hook::undo_detours(&PATCHES);
+        crate::log(&format!("deform: hook install failed ({e}); rolled back {n} hook(s)"));
+        return Err(e);
+    }
     let up = crate::source::config_num("deform_upload_ms").filter(|v| v.is_finite() && *v >= 1.0).unwrap_or(40.0) as u64;
     UPLOAD_MS.store(up.clamp(1, 1000), Ordering::Relaxed);
     let fg_fix = crate::source::config_bool("deform_fg_fix", false);
     let beat_fix = crate::source::config_bool("deform_beat_fix", false);
     let susp_fix = crate::source::config_bool("deform_susp", false);
     let ensure_cont = crate::source::config_bool("deform_ensure_container", true);
-    let canary = crate::source::config_bool("deform_canary", true);
+    let canary = crate::source::config_bool("deform_canary", false);
     let telem = crate::source::config_bool("deform_telemetry", true);
+    let dmg_skip = crate::source::config_bool("deform_damage_skip", false);
     FG_FIX_ON.store(fg_fix, Ordering::Relaxed);
     BEAT_FIX_ON.store(beat_fix, Ordering::Relaxed);
     SUSP_FIX_ON.store(susp_fix, Ordering::Relaxed);
     ENSURE_CONT_ON.store(ensure_cont, Ordering::Relaxed);
     CANARY_ON.store(canary, Ordering::Relaxed);
     TELEM_ON.store(telem, Ordering::Relaxed);
+    DAMAGE_SKIP_ON.store(dmg_skip, Ordering::Relaxed);
     INSTALLED.store(true, Ordering::SeqCst);
-    crate::log(&format!("deform: vertex hook installed at 0x490AE0 (v1.1.2 core, upload every {up} ms; flags fg={fg_fix} beat={beat_fix} susp={susp_fix} ensure_cont={ensure_cont} canary={canary} telemetry={telem})"));
+    if !CHAIN_THREAD.swap(true, Ordering::SeqCst) {
+        std::thread::spawn(|| {
+            let mut last = Instant::now();
+            while CHAIN_THREAD.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(200));
+                if last.elapsed() >= Duration::from_secs(1) {
+                    last = Instant::now();
+                    if INSTALLED.load(Ordering::Relaxed) { log_chain_once(); }
+                }
+            }
+        });
+    }
+    crate::log(&format!("deform: vertex hook installed at 0x490AE0 (v1.1.2 core, upload every {up} ms; chain counters 9 hooks; flags fg={fg_fix} beat={beat_fix} susp={susp_fix} ensure_cont={ensure_cont} canary={canary} telemetry={telem} damage_skip={dmg_skip})"));
     Ok(())
 }
 
 pub fn teardown() {
     if !INSTALLED.swap(false, Ordering::SeqCst) { return; }
+    CHAIN_THREAD.store(false, Ordering::SeqCst);
     ENV_BITS.store(0, Ordering::Relaxed);
     SUSP_BITS.store(0, Ordering::Relaxed);
     if let Ok(mut st) = DENT.lock() { unsafe { strip_delta(&mut st); } }
     let n = unsafe { hook::undo_detours(&PATCHES) };
+    chain_reset();
     crate::log(&format!("deform: vertex hook removed ({n})"));
 }
 
