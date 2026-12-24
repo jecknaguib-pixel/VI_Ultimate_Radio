@@ -1668,15 +1668,15 @@ unsafe fn inject_at_update(container: usize) {
     let mut kick = f32::from_bits(KICK_BITS.load(Ordering::Relaxed)).clamp(0.0, 1.0);
     let mut click = f32::from_bits(CLICK_BITS.load(Ordering::Relaxed)).clamp(0.0, 1.0);
     let mut beat = f32::from_bits(BEAT_BITS.load(Ordering::Relaxed)).clamp(0.0, 1.0);
-    let susp_raw = if SUSP_FIX_ON.load(Ordering::Relaxed) { f32::from_bits(SUSP_BITS.load(Ordering::Relaxed)) } else { 0.0 };
+    let mut susp_raw = if SUSP_FIX_ON.load(Ordering::Relaxed) { f32::from_bits(SUSP_BITS.load(Ordering::Relaxed)) } else { 0.0 };
     let strn = f32::from_bits(STR_BITS.load(Ordering::Relaxed)).clamp(0.0, 1.0);
     if container == 0 { return; }
     let target = TARGET_CONT.load(Ordering::Relaxed);
     let mut st = match DENT.lock() { Ok(g) => g, Err(p) => p.into_inner() };
     if !(target == container || (st.active && st.container == container)) { return; }
-    if !st.active && env <= 0.0005 && punch <= 0.0005 && sub <= 0.0005 && kick <= 0.0005 && click <= 0.0005 && beat <= 0.0005 { return; }
     let last_op = f64::from_bits(LAST_OP_BITS.load(Ordering::Relaxed));
-    if crate::beat::now_s() - last_op > 0.15 { env = 0.0; punch = 0.0; sub = 0.0; kick = 0.0; click = 0.0; beat = 0.0; }
+    if crate::beat::now_s() - last_op > 0.15 { env = 0.0; punch = 0.0; sub = 0.0; kick = 0.0; click = 0.0; beat = 0.0; susp_raw = 0.0; }
+    if !st.active && env <= 0.0005 && punch <= 0.0005 && sub <= 0.0005 && kick <= 0.0005 && click <= 0.0005 && beat <= 0.0005 && susp_raw.abs() <= 0.0005 { return; }
     st.calls = st.calls.wrapping_add(1);
     let mesh = rq(container + OFF_CONT_MESH);
     let p140 = rq(container + OFF_CONT_VERT_WORK);
@@ -2258,7 +2258,7 @@ pub unsafe fn install(image: usize) -> Result<(), String> {
     UPLOAD_MS.store(up.clamp(1, 1000), Ordering::Relaxed);
     let fg_fix = crate::source::config_bool("deform_fg_fix", false);
     let beat_fix = crate::source::config_bool("deform_beat_fix", false);
-    let susp_fix = crate::source::config_bool("deform_susp", false);
+    let susp_fix = crate::source::config_bool("deform_susp", true);
     let ensure_cont = crate::source::config_bool("deform_ensure_container", true);
     let canary = crate::source::config_bool("deform_canary", false);
     let telem = crate::source::config_bool("deform_telemetry", true);
@@ -2506,9 +2506,13 @@ pub fn op_cmd(payload: &str) {
             slot.store(s.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
         }
     }
-    if let Some(s) = crate::vise_bridge::json_get(payload, "susp").and_then(|v| v.trim().parse::<f32>().ok()) {
-        if s.is_finite() { SUSP_BITS.store(s.clamp(-0.05, 0.05).to_bits(), Ordering::Relaxed); }
-    }
+    let susp = match crate::vise_bridge::json_get(payload, "susp").and_then(|v| v.trim().parse::<f32>().ok()) {
+        // A missing/invalid "susp" must clear the slot instead of keeping a stale offset while
+        // the packet itself still refreshes LAST_OP_BITS.
+        Some(s) if s.is_finite() => s.clamp(-0.05, 0.05).to_bits(),
+        _ => 0,
+    };
+    SUSP_BITS.store(susp, Ordering::Relaxed);
     if let Some(s) = crate::vise_bridge::json_get(payload, "spd").and_then(|v| v.trim().parse::<f32>().ok()) {
         if s.is_finite() { SPD_BITS.store(s.max(0.0).to_bits(), Ordering::Relaxed); }
     }
@@ -2588,7 +2592,7 @@ pub fn op_cmd(payload: &str) {
     }
     unsafe {
         // VirtualQuery is milliseconds slow in this process: re-validate the container only on the
-        // 1 Hz summary tick, never on the 20 Hz deform_op path.
+        // 1 Hz summary tick, never on the periodic deform_op path (50 Hz while bass plays).
         if due && !crate::probe::readable(container, OFF_CONT_SCALE + 4) {
             crate::log(&format!("deform op: container {container:#x} became unreadable, releasing"));
             if let Ok(mut g) = CHAIN.lock() { *g = (0, 0, 0); }

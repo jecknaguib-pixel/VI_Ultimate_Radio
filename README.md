@@ -25,7 +25,7 @@ Discord: **eazelin** — questions, bug reports and suggestions.
 - **One station on the radio wheel** for the selected player (desktop apps, browsers, local players); switching sources, next / previous track, autostart and a station volume for car and on foot.
 - **Bass effects for VI Ultimate Radio** in the player's car (or on foot near it): body panels flex with the bass, the car and camera shake, fast buzz rattles the panels, and a low-shelf bass boost adds weight. Native stations, NPC cars and world radios are never touched.
 - **Body deformation**: roof, bonnet, boot, doors, wings and bumpers flex in four response groups, return to shape when the bass stops, and an autofix remembers collision damage with its depth capped at 12 cm (small dents up to 3.5 cm stay; bass can never deepen a damaged panel or tear a part off).
-- **Frame generation friendly**: with DLSS-G, FSR FG or XeSS FG loaded, the shake and panel flex switch to a slower low-frequency profile tied to the base frame rate (safe for 2x-6x), and the car body bounces in the track's BPM; **F8 -> Bass -> Suspension, %** sets the body bounce strength (25-125%, default 100%; the minimum is 25% and it cannot be set to 0 — it also keeps the car awake so the bass deformation works while parked).
+- **Frame generation friendly**: with DLSS-G, FSR FG or XeSS FG loaded, the shake and panel flex switch to a slower low-frequency profile tied to the base frame rate (safe for 2x-6x), and the car body bounces in the track's BPM; **F8 -> Bass -> Suspension, %** sets the visual body heave strength (25-125%, default 100%; vertex-only, no physics forces - the game keeps a parked car awake by paired opposite pulses whose forces cancel, so suspension never adds to bumps or stresses door latches).
 - **F8 menu** (English / Русский): Menu, Settings, Bass, Controls, Help, Sources. The menu blocks game input while open; the radio wheel shows a volume bar and a short controls window for new players.
 - **Works with VISE**: one ASI + one Lua script, no game files modified.
 
@@ -36,7 +36,7 @@ Discord: **eazelin** — questions, bug reports and suggestions.
 | Bass shake | On | Shake car body and camera from the station's bass | On: body and camera shake; Off: no shake |
 | Threshold, % | 20% | Bass drive where the effects start | Higher: only loud bass reacts (100% = off); Lower: even quiet bass reacts (0% = gate open) |
 | Strength, % | 85% | Shake strength at full bass | Higher: stronger (max 100%); Lower: weaker, 0% off |
-| Suspension, % | 100% | Beat-synced body bounce on the bass (vertical car pump); it also keeps a parked car awake for the bass deformation | Higher: stronger bounce (up to 125%; peak force capped at the 1.1.5 level); Lower: calmer (minimum 25%; no separate off — only the global Bass shake switch disables it) |
+| Suspension, % | 100% | Visual beat-synced body heave on the bass (vertex-only, no physics forces; doors and bumps are untouched) | Higher: stronger heave (up to 125%); Lower: calmer (minimum 25%; disabled by the global Bass shake switch, Body deform off or deform_susp = false) |
 | Fast buzz, % | 60% | Fast body/panel buzz, camera flutter and bumper rattle | Higher: more frequent and stronger; Lower: smoother, 0% off |
 | Motion blur | On | Game motion blur while the camera shakes | On: camera motion smears; Off: no motion blur |
 | Bass boost, dB | 0 dB | Low-shelf boost with a limiter | Higher: more low end, up to +12 dB; Lower: less, 0 dB off |
@@ -73,7 +73,7 @@ A source picked in **F8** is saved to `source` and used on the next launches; de
 3. Copy `vi_ultimate_radio.luau` and `vi_ultimate_radio_font.png` (Cyrillic font for the Russian menu) to `scripts`.
 4. Launch the game through VISE.
 
-**Updating from 1.1.x:** replace `plugins/vi_ultimate_radio.asi` and `scripts/vi_ultimate_radio.luau`; no new files are needed. New config keys (`bass_fg_fix`, `bass_susp_strength`) default to on / 100% with an old config. Settings and saved volumes are kept. From **1.0.0pr / 0.3.0**: also copy `scripts/vi_ultimate_radio_font.png`; new config keys default to on and old configs keep working.
+**Updating from 1.1.x:** replace `plugins/vi_ultimate_radio.asi` and `scripts/vi_ultimate_radio.luau`; no new files are needed. New config keys (`bass_fg_fix`, `bass_susp_strength`, `deform_susp`) default to on / 100% / on with an old config. Settings and saved volumes are kept. From **1.0.0pr / 0.3.0**: also copy `scripts/vi_ultimate_radio_font.png`; new config keys default to on and old configs keep working.
 
 ## Requirements
 
@@ -125,7 +125,8 @@ bass_motion_blur = true         # keep full gameplay motion blur allowed while t
 bass_shake_threshold = 20       # 0-100: bass drive below this does not react (100 = off)
 bass_shake_strength = 85        # 0-100: shake strength
 bass_shake_buzz = 60            # 0-100: fast frame-rate-adaptive body/panel buzz (0 = off)
-bass_susp_strength = 100        # 25-125: beat-synced body suspension bounce (100 = default, 25 = minimum; lower values are treated as 25, cannot be turned off separately)
+bass_susp_strength = 100        # 25-125: visual beat-synced body heave (vertex-only, no physics force; 100 = default, 25 = minimum)
+deform_susp = true              # apply the visual suspension heave in the deformation vertices
 bass_boost_db = 0.0             # low-shelf bass boost 0..12 dB with limiter
 lang = "en"                     # F8 menu language: en | ru
 album_art = false               # track cover instead of the station icon on the wheel
