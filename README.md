@@ -24,7 +24,7 @@ Discord: **eazelin** — questions, bug reports and suggestions.
 
 - **One station on the radio wheel** for the selected player (desktop apps, browsers, local players); switching sources, next / previous track, autostart and a station volume for car and on foot.
 - **Bass effects for VI Ultimate Radio** in the player's car (or on foot near it): body panels flex with the bass, the car and camera shake, fast buzz rattles the panels, and a low-shelf bass boost adds weight. Native stations, NPC cars and world radios are never touched.
-- **Body deformation**: roof, bonnet, boot, doors, wings and bumpers flex in four response groups, return to shape when the bass stops, and an autofix remembers collision damage with its depth capped at 12 cm (small dents up to 3.5 cm stay; bass can never deepen a damaged panel or tear a part off).
+- **Body deformation**: roof, bonnet, boot, doors, wings and bumpers flex in four response groups and return to shape when the bass stops. The bass offset is stripped around the game's collision, damage, solver and transform steps, so real collision damage stays as the game made it and is never baked into the panels or part transforms.
 - **Frame generation friendly**: with DLSS-G, FSR FG or XeSS FG loaded, the shake and panel flex switch to a slower low-frequency profile tied to the base frame rate (safe for 2x-6x), and the car body bounces in the track's BPM; **F8 -> Bass -> Suspension, %** sets the visual body heave strength (25-125%, default 100%; vertex-only, moves the whole visual body — outer panels, glass and lights — together; no physics forces — a parked car is kept simulated by the game's physics activation native, not by a force, so suspension never adds to bumps or stresses door latches).
 - **F8 menu** (English / Русский): Menu, Settings, Bass, Controls, Help, Sources. The menu blocks game input while open; the radio wheel shows a volume bar and a short controls window for new players.
 - **Works with VISE**: one ASI + one Lua script, no game files modified.
@@ -43,7 +43,7 @@ Discord: **eazelin** — questions, bug reports and suggestions.
 | Body deform | On | Body panels flex with the bass | On: roof, bonnet, doors breathe; Off: body stays rigid |
 | Deform, % | 75% | How deep the panels flex | Higher: deeper, up to ~2.5 cm on the roof at 100%; Lower: subtler, 0% off |
 
-Response groups (peak at 100% deform / 100% strength): roof 25 mm (2 Hz), doors / wings 20 mm (6 Hz), bonnet / boot 15 mm (4 Hz), bumpers 10 mm (8 Hz). With frame generation active the modal frequencies follow the base frame rate at lower ratios so linear frame interpolation can follow them. The panels follow the sustained bass level (long notes keep them deflected) and bounce on onsets; deformation reacts on the next game frame and pulses with the track's BPM. Collision damage is remembered as the panel's new shape with depth capped at 12 cm; rigidly moved parts (open doors, boot lid, bonnet) are skipped, and parts torn off by the game are left untouched.
+Response groups (peak at 100% deform / 100% strength): roof 25 mm (2 Hz), doors / wings 20 mm (6 Hz), bonnet / boot 15 mm (4 Hz), bumpers 10 mm (8 Hz). With frame generation active the modal frequencies follow the base frame rate at lower ratios so linear frame interpolation can follow them. The panels follow the sustained bass level (long notes keep them deflected) and bounce on onsets; deformation reacts on the next game frame and pulses with the track's BPM. The suspension heave is a damped spring (2 Hz, 12 mm target at 100% / 100% suspension) that moves the whole visual body (panels, glass, lights) together on the beat and settles softly when the bass stops.
 
 ## Controls
 
@@ -85,7 +85,7 @@ A source picked in **F8** is saved to `source` and used on the next launches; de
 
 - The mod loads as a VISE ASI plugin; game files are not modified. The selected player's audio is captured with Windows process loopback and goes through the game's radio path; the app is muted while on air and its volume is restored on exit (a small exit guard survives crash or hard exit).
 - Bass effects are computed only from VI Ultimate Radio's own audio blocks and applied only while the station is heard from the player's car (or nearby on foot, fading with distance).
-- Body deformation hooks the game's own vehicle deformation container update: the bass offset is added only for the render/copy step and removed before the game's damage step, so real collision damage is never corrupted. On foot near the car the effects keep working and fade with distance; when the bass stops the body is restored cleanly.
+- Body deformation hooks the game's own vehicle deformation container update: the bass offset is added after the solver and removed at the next update entry; the guard hooks strip the offset before each guarded game call (secondary solver, collision handler, damage sync, transform pass, snapshot and owner follow-ups) and re-apply it after, on any thread, so real collision damage and part transforms stay clean (a guard that cannot be installed is logged). The mod applies no forces at all; a parked car is kept simulated by the game's own physics activation native. On foot near the car the effects keep working and fade with distance; when the bass stops the body is restored cleanly.
 
 ## Limitations
 

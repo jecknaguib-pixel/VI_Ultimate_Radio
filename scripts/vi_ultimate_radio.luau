@@ -1496,9 +1496,14 @@ local CAM_MAX = 0.14                -- hard amplitude cap (the body carries the 
 local CAM_BUZZ_DEPTH = 0.50         -- fast camera amplitude flutter at Fast buzz 100%
 local CAM_OUTSIDE = 0.35            -- camera share on foot near the car (times 1/(1+d/6) and distance fade)
 -- Visual suspension heave (vertex-only, no physics force): the F8 "Suspension, %" slider scales a
--- beat-synced vertical offset that the ASI adds to the deformation vertices (deform_op `susp`).
-local SUSP_TRAVEL = 0.008           -- vertical body heave amplitude at full bass and 100% suspension, m
+-- beat-synced vertical offset that the ASI adds to the visual body parts (deform_op `susp`).
+-- A damped spring (natural frequency SUSP_NAT_HZ, damping ratio SUSP_DAMPING) drives the heave
+-- towards the beat-synced target, so the body starts/stops softly and settles like suspension
+-- instead of snapping to a raw sine wave.
+local SUSP_TRAVEL = 0.012           -- vertical body heave amplitude at full bass and 100% suspension, m
 local SUSP_CARRIER_HZ = 2.2         -- fallback carrier when no confident tempo is known
+local SUSP_NAT_HZ = 2.0             -- spring natural frequency, Hz
+local SUSP_DAMPING = 0.50           -- spring damping ratio (0 = endless bounce, 1 = critical)
 -- Physics wake (no force): PHYSICS::ACTIVATE_PHYSICS(veh) activates the vehicle's physics
 -- instance each tick while the bass plays in the car, so the game keeps calling the deformation
 -- update (0x52A5E00) on a parked car. It applies no force at all, so bumps and collisions have
@@ -1520,7 +1525,7 @@ bass_shake = {
     cam_amp = 0, body_amp = 0, susp_amp = 0, fg = false, rattle_total = 0,
     clock = 0, last_event = -10,
     cam_started = false, cam_retry_at = 0,
-    fps_est = 30, f_shiver = 11, f_buzz = 12, f_susp = 2.2, susp_phase = 0, susp_z = 0.0,
+    fps_est = 30, f_shiver = 11, f_buzz = 12, f_susp = 2.2, susp_phase = 0, susp_z = 0.0, susp_vel = 0.0,
     bpm_phase = 0, bpm_pulse = 0, bpm_beat_at = -10, bpm_ok = false,
     bpm_smooth = 0, bpm_hold = 0, prev_beat_target = 0,
     punch_prev = 0, punch_phase = -1, punch_gain = 0, punch_next = 0,
@@ -1913,6 +1918,30 @@ local function update_camera_shake(dt: number)
     end
 end
 
+-- Damped spring for the visual body heave: pos/vel in metres and metres/second, target in metres.
+-- Integrated in small substeps so the result does not depend on the frame rate; a zero target lets
+-- an ongoing bounce settle softly (no snap when the bass stops, F8 opens or the switch turns off).
+local function advance_susp(dt: number, target_z: number)
+    if not (dt > 0.0001) then return end
+    local pos = bass_shake.susp_z or 0.0
+    local vel = bass_shake.susp_vel or 0.0
+    local w0 = TAU * SUSP_NAT_HZ
+    local steps = math.clamp(math.ceil(dt / 0.004), 1, 16)
+    local h = dt / steps
+    for _ = 1, steps do
+        local acc = w0 * w0 * (target_z - pos) - 2.0 * SUSP_DAMPING * w0 * vel
+        vel += acc * h
+        pos += vel * h
+    end
+    if pos > 0.05 then pos = 0.05; vel = 0.0
+    elseif pos < -0.05 then pos = -0.05; vel = 0.0 end
+    if math.abs(pos) < 0.00002 and math.abs(vel) < 0.0005 and math.abs(target_z) < 0.00002 then
+        pos = 0.0; vel = 0.0
+    end
+    bass_shake.susp_z = pos
+    bass_shake.susp_vel = vel
+end
+
 local function update_body_shake(dt: number)
     -- Global Bass shake switch: the ASI also stops emitting bass events, and here we force the
     -- drive and the visual wave to zero and disable the physics wake; susp_z settles smoothly
@@ -1943,9 +1972,7 @@ local function update_body_shake(dt: number)
         wave = wave * bass_shake.body_amp * bass_shake.near * susp_mul
     end
     local target_z = SUSP_TRAVEL * wave
-    local dz = target_z - (bass_shake.susp_z or 0.0)
-    bass_shake.susp_z = (bass_shake.susp_z or 0.0) + dz * math.min(1, dt * 30.0)
-    if math.abs(bass_shake.susp_z) < 0.00002 and math.abs(target_z) < 0.00002 then bass_shake.susp_z = 0.0 end
+    advance_susp(dt, target_z)
 
     -- Physics wake without force: activate the vehicle's physics instance so the game keeps
     -- running the deformation update (0x52A5E00) while the car is parked/empty. Only needed at
@@ -2007,9 +2034,8 @@ local function update_bass_shake(dt: number)
         bass_shake.susp_amp = 0
         bass_shake.body_amp = 0
         bass_shake.cam_amp = 0
-        -- Let the visual heave settle (update_deform keeps sending susp until it reaches zero).
-        bass_shake.susp_z = (bass_shake.susp_z or 0.0) * math.max(0.0, 1.0 - dt * 20.0)
-        if math.abs(bass_shake.susp_z) < 0.00002 then bass_shake.susp_z = 0.0 end
+        -- Let the visual heave settle on its spring (update_deform keeps sending susp until zero).
+        advance_susp(dt, 0.0)
         return
     end
     if bass_shake.clock - bass_shake.last_event > 0.75 then
