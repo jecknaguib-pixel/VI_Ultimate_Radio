@@ -1690,7 +1690,12 @@ unsafe fn inject_at_update(container: usize) {
     if parts == 0 { PENDING_CONT.store(0, Ordering::Relaxed); return; }
     let vlimit = (vcount as usize).min(200_000);
     let mut flagged: Vec<(usize, usize, usize)> = Vec::with_capacity(nparts.min(64));
+    // Non-flagged visual parts (glass, lights, grille, ...): the deformation solver does not flex
+    // them, but the visual suspension heave moves them together with the flagged panels so the
+    // body shell does not slide under its own windows/frames.
+    let mut extra_parts: Vec<(usize, usize, usize)> = Vec::with_capacity(nparts.min(64));
     let mut static_n = 0usize;
+    let mut extra_verts = 0usize;
     let mut maxv = 0usize;
     let mut part_summary = String::new();
     for i in 0..nparts {
@@ -1703,11 +1708,15 @@ unsafe fn inject_at_update(container: usize) {
             part_summary.push_str(&format!("p{i}[fl={flags:#x} cnt={cnt} base={base}]"));
         }
         if cnt == 0 || base + cnt > vlimit { continue; }
+        // maxv covers every valid part (not only flagged ones): the heave also writes the
+        // non-flagged part vertices, and strip/guard/reapply arrays must span them too.
+        if base + cnt > maxv { maxv = base + cnt; }
         if flags & 1 != 0 {
             flagged.push((i, base, cnt));
-            if base + cnt > maxv { maxv = base + cnt; }
         } else {
             static_n += 1;
+            extra_parts.push((i, base, cnt));
+            extra_verts += cnt;
         }
     }
     if flagged.is_empty() {
@@ -1769,7 +1778,7 @@ unsafe fn inject_at_update(container: usize) {
     if !st.layout_ok || !st.p140_ok { PENDING_CONT.store(0, Ordering::Relaxed); return; }
     if !st.dumped {
         st.dumped = true;
-        crate::log(&format!("deform hook: cont {container:#x} f4 {f4} f8 {f8} vcount {vcount} nparts {nparts} flagged {} static {} maxv {maxv} p140 {p140:#x} p150 {p150:#x} mesh {mesh:#x} parts {parts:#x} | {part_summary}", flagged.len(), static_n));
+        crate::log(&format!("deform hook: cont {container:#x} f4 {f4} f8 {f8} vcount {vcount} nparts {nparts} flagged {} static {} extra_verts {extra_verts} maxv {maxv} p140 {p140:#x} p150 {p150:#x} mesh {mesh:#x} parts {parts:#x} | {part_summary}", flagged.len(), static_n));
     }
     if p150 == 0 {
         let msg = format!("deform hook: cont {container:#x} f4={f4} and p150=0: mask/copy/upload path disabled");
@@ -1929,6 +1938,37 @@ unsafe fn inject_at_update(container: usize) {
                     mg[gg] += 1;
                     if m > xg[gg] { xg[gg] = m; }
                 }
+            }
+        }
+    }
+    // Visual suspension heave on the whole visual body: non-flagged parts (glass, lights, grille,
+    // ...) receive the same vertical susp_z as the flagged panels, so the body moves as one piece
+    // on its springs instead of only the outer skin sliding over windows and frames.
+    // Guard against overlapping part ranges: never write a vertex already handled by the flagged
+    // loop or by an earlier extra part (last_delta is zeroed at entry, so a nonzero entry means
+    // this vertex was already written in this pass). Damage tracking (deform_damage_skip) applies
+    // to flagged parts only; these visual parts are not damage-tracked.
+    if susp_z != 0.0 {
+        let in_flagged = |v: usize| flagged.iter().any(|&(_, fb, fc)| v >= fb && v < fb + fc);
+        let susp_abs = susp_z.abs();
+        for &(_idx, base, cnt) in &extra_parts {
+            for v in base..base + cnt {
+                if v >= maxv { break; }
+                if in_flagged(v) { continue; }
+                let already = st.last_delta[v];
+                if already[0] != 0.0 || already[1] != 0.0 || already[2] != 0.0 { continue; }
+                let p = p140 + v * 0x10;
+                let cur = read_v3(p);
+                if !cur[0].is_finite() || !cur[1].is_finite() || !cur[2].is_finite() { continue; }
+                let nd = [0.0f32, 0.0, susp_z];
+                let out = [cur[0], cur[1], cur[2] + susp_z];
+                if !out[0].is_finite() || !out[1].is_finite() || !out[2].is_finite() { continue; }
+                st.last_delta[v] = nd;
+                if v < st.last_written.len() { st.last_written[v] = out; }
+                any_delta = true;
+                write_v3(p, out);
+                if susp_abs > max_a { max_a = susp_abs; }
+                if susp_abs > 0.002 { dirty_n += 1; }
             }
         }
     }

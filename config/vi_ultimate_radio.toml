@@ -75,7 +75,7 @@ bass_shake_threshold = 20     # 0-100: bass drive below this does not react (0 =
 bass_shake_strength = 85      # 0-100: shake strength (squared: 85 = ~72% of full amplitude)
 bass_shake_buzz = 60          # 0-100: fast body/panel buzz and camera flutter (0 = off)
 bass_susp_strength = 100      # 25-125: visual beat-synced body heave (vertex-only, no physics force; 100 = default, 25 = minimum; lower values are treated as 25)
-deform_susp = true              # apply the visual suspension heave from deform_op to the deformation vertices
+deform_susp = true              # apply the visual suspension heave to all visual body vertices (panels + glass/lights)
 # Frame generation (DLSS-G / FSR FG / XeSS FG): when a frame generator is loaded, the shake and the
 # bass panel flex switch to a slower low-frequency profile that linear frame interpolation can follow
 # (set false to keep the old near-Nyquist shake and 2/4/6/8 Hz panel modes).

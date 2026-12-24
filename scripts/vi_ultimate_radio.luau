@@ -1499,12 +1499,10 @@ local CAM_OUTSIDE = 0.35            -- camera share on foot near the car (times 
 -- beat-synced vertical offset that the ASI adds to the deformation vertices (deform_op `susp`).
 local SUSP_TRAVEL = 0.008           -- vertical body heave amplitude at full bass and 100% suspension, m
 local SUSP_CARRIER_HZ = 2.2         -- fallback carrier when no confident tempo is known
--- Physics wake: while bass plays in the car, two opposite small forces are applied in the same tick
--- at the centre of mass. Their net force is zero, so external bumps/collisions add nothing and door
--- latches are never stressed; the calls only wake the vehicle's physics body so the game keeps
--- calling the deformation update (0x52A5E00) on a parked car.
-local FORCE_TYPE = 2
-local WAKE_FORCE = 0.5
+-- Physics wake (no force): PHYSICS::ACTIVATE_PHYSICS(veh) activates the vehicle's physics
+-- instance each tick while the bass plays in the car, so the game keeps calling the deformation
+-- update (0x52A5E00) on a parked car. It applies no force at all, so bumps and collisions have
+-- nothing to add to and door latches are never stressed.
 local SUSP_ATTACK = 1.8             -- envelope attack, 1/s
 local SUSP_RELEASE = 1.2            -- envelope release, 1/s
 local PUNCH_TIME = 0.14             -- seconds (kick envelope for glass/panels)
@@ -1529,7 +1527,8 @@ bass_shake = {
     rattle_frames = 0, rattle_x = 0, rattle_y = 0, rattle_z = 0, rattle_signal = 0.0,
     vis_on = false, active = false,
     veh = nil, in_car = false, near = 0, cam_gate = 0, dist = 1e9,
-    warned = false, body_warned = false, wake_blocked = false,
+    warned = false, body_warned = false, wake_blocked = false, wake_logged = false,
+    wake_fail_logged = false, wake_retry_at = 0.0,
 }
 
 local function hash1(n: number): number
@@ -1803,6 +1802,12 @@ local function update_shake_target()
             local ok_ex, exists = pcall(vise.native.call, "ENTITY::DOES_ENTITY_EXIST", "h->b", veh)
             if ok_ex and exists == true then
                 in_car = true
+                if bass_shake.veh ~= veh then
+                    bass_shake.wake_blocked = false
+                    bass_shake.wake_logged = false
+                    bass_shake.wake_fail_logged = false
+                    bass_shake.wake_retry_at = 0.0
+                end
                 bass_shake.veh = veh
             end
         end
@@ -1925,7 +1930,8 @@ local function update_body_shake(dt: number)
     -- Visual suspension heave (vertex-only): with a confident tempo the body heave is locked to the
     -- beat (one cycle per beat, cosine peaks on the beat); otherwise a slow 2.2 Hz carrier. The
     -- amplitude follows the bass drive and the F8 "Suspension, %" slider. The value goes to the ASI
-    -- in the deform_op payload, which adds it to the deformation vertices only — no physics forces.
+    -- in the deform_op payload, which adds it to the visual body vertices (outer panels and the
+    -- static parts like glass/lights together) — no physics forces.
     local susp_mul = math.clamp((state.bass_susp_strength or 100) / 100, 0.25, 1.25)
     local wave = 0.0
     if shake_on and bass_shake.susp_amp > 0.005 and bass_shake.near > 0.001 and susp_mul > 0.0 and not UI.is_open(page) then
@@ -1941,13 +1947,15 @@ local function update_body_shake(dt: number)
     bass_shake.susp_z = (bass_shake.susp_z or 0.0) + dz * math.min(1, dt * 30.0)
     if math.abs(bass_shake.susp_z) < 0.00002 and math.abs(target_z) < 0.00002 then bass_shake.susp_z = 0.0 end
 
-    -- Physics wake (zero net force): two opposite forces in the same tick at the centre of mass.
-    -- Each APPLY_FORCE_TO_ENTITY call activates the vehicle's physics body, so the game keeps calling
-    -- the deformation update (0x52A5E00) on a parked car; because they cancel, the pump adds nothing
-    -- to bumps/collisions and never stresses the door latches.
-    if not shake_on or bass_shake.wake_blocked then return end
+    -- Physics wake without force: activate the vehicle's physics instance so the game keeps
+    -- running the deformation update (0x52A5E00) while the car is parked/empty. Only needed at
+    -- low speed (a moving car is simulated anyway) and with bass playing in the car or on foot
+    -- near it (near gate above). No force is applied, so bumps/collisions have nothing to add to
+    -- and door latches are never stressed.
+    if not shake_on then return end
+    local clock_now = bass_shake.clock or 0.0
+    if bass_shake.wake_blocked and clock_now < (bass_shake.wake_retry_at or 0.0) then return end
     if bass_shake.susp_amp <= 0.005 or bass_shake.near <= 0.001 then return end
-    if not bass_shake.in_car then return end
     if not natives_ready() then return end
     if UI.is_open(page) then return end
     local veh = bass_shake.veh
@@ -1958,30 +1966,24 @@ local function update_body_shake(dt: number)
     if not ok_h or not ok then return end
     local ok_ex, exists = pcall(vise.native.call, "ENTITY::DOES_ENTITY_EXIST", "h->b", veh)
     if not ok_ex or exists ~= true then return end
-    -- Offset is exactly 0: no pitch/roll torque. +F then -F in one tick: net force zero.
-    -- Only apply the cancelling -F after the +F really landed; if -F fails once, retry it once
-    -- and latch the wake off if a one-sided pulse could not be avoided.
-    local failed = false
-    local ok1, res1 = pcall(vise.native.call, "ENTITY::APPLY_FORCE_TO_ENTITY", "h,i32,v3,v3,i32,b,b,b,b,b->",
-        veh, FORCE_TYPE, 0.0, 0.0, WAKE_FORCE, 0.0, 0.0, 0.0, 0, true, true, true, false, true)
-    if ok1 and res1 ~= false then
-        local ok2, res2 = pcall(vise.native.call, "ENTITY::APPLY_FORCE_TO_ENTITY", "h,i32,v3,v3,i32,b,b,b,b,b->",
-            veh, FORCE_TYPE, 0.0, 0.0, -WAKE_FORCE, 0.0, 0.0, 0.0, 0, true, true, true, false, true)
-        if not (ok2 and res2 ~= false) then
-            -- Retry the cancelling leg once so a transient failure cannot leave a one-sided kick.
-            ok2, res2 = pcall(vise.native.call, "ENTITY::APPLY_FORCE_TO_ENTITY", "h,i32,v3,v3,i32,b,b,b,b,b->",
-                veh, FORCE_TYPE, 0.0, 0.0, -WAKE_FORCE, 0.0, 0.0, 0.0, 0, true, true, true, false, true)
-        end
-        failed = not (ok2 and res2 ~= false)
-    else
-        failed = true
-    end
-    if failed then
-        -- Latch the wake off after an uncorrected failure: repeating the pair every tick could
-        -- accumulate one-sided pulses up. (VISE native.call returns nil for a void native on
-        -- success; a hard failure surfaces as a Luau error caught by pcall, or as false.)
+    local ok_spd, spd = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
+    if ok_spd and type(spd) == "number" and spd > 1.0 then return end
+    local ok_w, res_w = pcall(vise.native.call, "PHYSICS::ACTIVATE_PHYSICS", "h->", veh)
+    if not ok_w or res_w == false then
+        -- Backoff instead of a permanent latch; never fall back to a force.
         bass_shake.wake_blocked = true
-        if type(vise.log) == "function" then vise.log("vi_ultimate_radio: APPLY_FORCE_TO_ENTITY wake failed; wake disabled") end
+        bass_shake.wake_retry_at = clock_now + 2.0
+        if not bass_shake.wake_fail_logged then
+            bass_shake.wake_fail_logged = true
+            if type(vise.log) == "function" then vise.log("vi_ultimate_radio: PHYSICS::ACTIVATE_PHYSICS failed; retry in 2 s (no force fallback)") end
+        end
+    else
+        bass_shake.wake_blocked = false
+        bass_shake.wake_fail_logged = false
+        if not bass_shake.wake_logged then
+            bass_shake.wake_logged = true
+            if type(vise.log) == "function" then vise.log("vi_ultimate_radio: physics wake = PHYSICS::ACTIVATE_PHYSICS (no force, ret " .. type(res_w) .. ")") end
+        end
     end
 end
 
@@ -2144,10 +2146,12 @@ local function update_bass_shake(dt: number)
     bass_shake.vis_on = false
 end
 
--- Car body deformation from bass: cosmetic body panels only (bonnet, boot, roof, doors, wings,
--- bumpers — never engine/mechanical parts or glass). The ASI hooks the game's vehicle deformation
--- container (0x490AE0) and adds a bass-driven offset to the flagged panel vertices; the game's own
--- dirty-mask / copy / upload path publishes it to the render mesh. When the bass stops, the car
+-- Car body deformation from bass: the deformation solver itself flexes cosmetic body panels only
+-- (bonnet, boot, roof, doors, wings, bumpers). The ASI hooks the game's vehicle deformation
+-- container (0x490AE0) and adds a bass-driven offset to the flagged panel vertices; the optional
+-- visual suspension heave (deform_op `susp`) also shifts the remaining visual container parts
+-- (glass, lights, grille, ...) by the same vertical offset so the whole body moves together. The
+-- game's own dirty-mask / copy / upload path publishes it to the render mesh. When the bass stops, the car
 -- changes or the feature is turned off, the offsets are removed and the body returns to its exact
 -- original shape.
 local BODY_PANEL_IDS: { [number]: boolean } = {
