@@ -454,6 +454,7 @@ static CNT_52A7BD0: AtomicU64 = AtomicU64::new(0);
 static CNT_48FF70: AtomicU64 = AtomicU64::new(0);
 static CNT_2EB40: AtomicU64 = AtomicU64::new(0);
 static CNT_48EC60: AtomicU64 = AtomicU64::new(0);
+static CNT_52A68F0: AtomicU64 = AtomicU64::new(0);
 static ORIG_52A5B60: AtomicUsize = AtomicUsize::new(0);
 static ORIG_48F230: AtomicUsize = AtomicUsize::new(0);
 static ORIG_2699360: AtomicUsize = AtomicUsize::new(0);
@@ -463,6 +464,7 @@ static ORIG_52A7BD0: AtomicUsize = AtomicUsize::new(0);
 static ORIG_48FF70: AtomicUsize = AtomicUsize::new(0);
 static ORIG_2EB40: AtomicUsize = AtomicUsize::new(0);
 static ORIG_48EC60: AtomicUsize = AtomicUsize::new(0);
+static ORIG_52A68F0: AtomicUsize = AtomicUsize::new(0);
 static CHAIN_THREAD: AtomicBool = AtomicBool::new(false);
 
 #[unsafe(naked)]
@@ -528,16 +530,20 @@ unsafe extern "system" fn cnt_2eb40() {
 unsafe extern "system" fn cnt_48ec60() {
     core::arch::naked_asm!("lock inc qword ptr [rip + {c}]", "jmp qword ptr [rip + {o}]", c = sym CNT_48EC60, o = sym ORIG_48EC60);
 }
+#[unsafe(naked)]
+unsafe extern "system" fn cnt_52a68f0() {
+    core::arch::naked_asm!("lock inc qword ptr [rip + {c}]", "jmp qword ptr [rip + {o}]", c = sym CNT_52A68F0, o = sym ORIG_52A68F0);
+}
 
 fn chain_reset() {
     for c in [&CNT_52A5B60, &CNT_48F230, &CNT_2699360, &CNT_2699360_Z, &CNT_2699360_NZ, &CNT_1DC1FD0, &CNT_491EC0,
-              &CNT_491EC0_48FF70, &CNT_491EC0_1DC1, &CNT_491EC0_OTH, &CNT_52A7BD0, &CNT_48FF70, &CNT_2EB40, &CNT_48EC60] {
+              &CNT_491EC0_48FF70, &CNT_491EC0_1DC1, &CNT_491EC0_OTH, &CNT_52A7BD0, &CNT_48FF70, &CNT_2EB40, &CNT_48EC60, &CNT_52A68F0] {
         c.store(0, Ordering::Relaxed);
     }
 }
 fn log_chain_once() {
-    let s = format!("deform chain: 52A5B60:{} 48F230:{} 2699360:{} [rdx0:{} nz:{}] 1DC1FD0:{} 491EC0:{} [48FF70:{} 1DC1:{} oth:{}] 52A7BD0:{} 48FF70:{} 2EB40:{} 48EC60:{}",
-        CNT_52A5B60.swap(0, Ordering::Relaxed), CNT_48F230.swap(0, Ordering::Relaxed),
+    let s = format!("deform chain: 52A5B60:{} 52A68F0:{} 48F230:{} 2699360:{} [rdx0:{} nz:{}] 1DC1FD0:{} 491EC0:{} [48FF70:{} 1DC1:{} oth:{}] 52A7BD0:{} 48FF70:{} 2EB40:{} 48EC60:{}",
+        CNT_52A5B60.swap(0, Ordering::Relaxed), CNT_52A68F0.swap(0, Ordering::Relaxed), CNT_48F230.swap(0, Ordering::Relaxed),
         CNT_2699360.swap(0, Ordering::Relaxed), CNT_2699360_Z.swap(0, Ordering::Relaxed), CNT_2699360_NZ.swap(0, Ordering::Relaxed),
         CNT_1DC1FD0.swap(0, Ordering::Relaxed), CNT_491EC0.swap(0, Ordering::Relaxed),
         CNT_491EC0_48FF70.swap(0, Ordering::Relaxed), CNT_491EC0_1DC1.swap(0, Ordering::Relaxed), CNT_491EC0_OTH.swap(0, Ordering::Relaxed),
@@ -1595,6 +1601,7 @@ unsafe extern "system" fn apply_hook_entry() {
 /// Read-only call-chain counters: 5-6 byte whole-instruction push prefixes keep every site patch atomic.
 unsafe fn install_chain(at: &mut usize, image: usize) -> Result<(), String> {
     hook::detour(at, image + 0x52A5B60, &[0x55, 0x41, 0x57, 0x41, 0x56], cnt_52a5b60 as *const () as usize, false, &ORIG_52A5B60, &PATCHES)?;
+    hook::detour(at, image + 0x52A68F0, &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], cnt_52a68f0 as *const () as usize, false, &ORIG_52A68F0, &PATCHES)?;
     hook::detour(at, image + 0x48F230, &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], cnt_48f230 as *const () as usize, false, &ORIG_48F230, &PATCHES)?;
     hook::detour(at, image + 0x2699360, &[0x55, 0x41, 0x57, 0x41, 0x56], cnt_2699360 as *const () as usize, false, &ORIG_2699360, &PATCHES)?;
     hook::detour(at, image + 0x1DC1FD0, &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], cnt_1dc1fd0 as *const () as usize, false, &ORIG_1DC1FD0, &PATCHES)?;
