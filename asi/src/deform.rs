@@ -958,27 +958,8 @@ unsafe fn build_weights(st: &mut DentState, p140: usize, maxv: usize, flagged: &
         crate::log("deform damaged: detection disabled (bind pose array unavailable, src=work)");
     }
     st.canary.clear();
-    if CANARY_ON.load(Ordering::Relaxed) && !st.bind_pos.is_empty() {
-        let mut cand: Vec<(usize, usize)> = Vec::new(); // (vertex, part)
-        for &(idx, b, n) in flagged {
-            if st.damaged.contains(&idx) { continue; }
-            for v in b..b + n {
-                if v < st.bind_pos.len() && st.bind_pos[v][2] > 0.30 { cand.push((v, idx)); }
-            }
-        }
-        cand.sort_by(|a, b| st.bind_pos[b.0][2].partial_cmp(&st.bind_pos[a.0][2]).unwrap_or(std::cmp::Ordering::Equal));
-        cand.dedup_by_key(|x| x.0);
-        let picked: Vec<(usize, usize)> = cand.into_iter().take(3).collect();
-        st.canary = picked.iter().map(|x| x.0).collect();
-        let desc: Vec<String> = picked.iter().map(|&(v, part)| {
-            let p = st.bind_pos[v];
-            format!("v{v}@p{part}({:.2},{:.2},{:.2})", p[0], p[1], p[2])
-        }).collect();
-        if picked.len() < 3 {
-            crate::log(&format!("deform canary: WARNING only {} candidate vertices (damaged parts excluded): [{}]", picked.len(), desc.join(" ")));
-        } else {
-            crate::log(&format!("deform canary: ON +50 mm z on [{}]", desc.join(" ")));
-        }
+    if CANARY_ON.load(Ordering::Relaxed) {
+        crate::log("deform canary: ON +50 mm z on ALL non-damaged flagged body vertices (diagnostic lift)");
     }
     st.weights_ready = true;
     crate::log(&format!("deform weights: parts {} rigid {} active {} nonzero {}/{} mismatch {} bbox x[{:.2},{:.2}] y[{:.2},{:.2}] z[{:.2},{:.2}] src={}{}",
@@ -1321,8 +1302,8 @@ unsafe fn dent_after_solve(container: usize, ret: usize) {
             let gg = st.vgrp[v] as usize;
             let a = strk * sat[gg.min(3)] * st.vtgt[v] * st.vwt[v];
             let dir = st.vdir[v];
-            let mut nd = [dir[0] * a, dir[1] * a, dir[2] * a + susp_z];
-            if CANARY_ON.load(Ordering::Relaxed) && st.canary.contains(&v) { nd[2] += 0.05; }
+            let canary_z = if CANARY_ON.load(Ordering::Relaxed) { 0.05 } else { 0.0 };
+            let nd = [dir[0] * a, dir[1] * a, dir[2] * a + susp_z + canary_z];
             write_v3(p, [bx + nd[0], by + nd[1], bz + nd[2]]);
             st.last_delta[v] = nd;
             let m = (nd[0] * nd[0] + nd[1] * nd[1] + nd[2] * nd[2]).sqrt();
