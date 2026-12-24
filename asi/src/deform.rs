@@ -383,6 +383,7 @@ struct DentState {
     bind_ok: bool,
     last_f70: u8,
     last_damage: Instant,
+    last_damaged_log: Instant,
 }
 static DENT: LazyLock<Mutex<DentState>> = LazyLock::new(|| Mutex::new(DentState {
     container: 0, layout_ok: false, last_delta: Vec::new(), vdir: Vec::new(), vwt: Vec::new(), vtgt: Vec::new(), vgrp: Vec::new(), flagged: Vec::new(),
@@ -391,7 +392,7 @@ static DENT: LazyLock<Mutex<DentState>> = LazyLock::new(|| Mutex::new(DentState 
     active: false, moved: 0, dumped: false, f4_orig: 0, f4_forced: false, last_force: None,
     calls: 0, forces: 0, last_log: Instant::now() - Duration::from_secs(99), last_msg: String::new(),
     bind_pos: Vec::new(), beat_prev: 0.0, beat_phase: 0.0, beat_pulse: 0.0, recs_ptr: 0, recs_ok: false,
-    tel_prev: Vec::new(), canary: Vec::new(), last_tel: Instant::now() - Duration::from_secs(99), damaged: Vec::new(), bind_ok: false, last_f70: 0, last_damage: Instant::now() - Duration::from_secs(99),
+    tel_prev: Vec::new(), canary: Vec::new(), last_tel: Instant::now() - Duration::from_secs(99), damaged: Vec::new(), bind_ok: false, last_f70: 0, last_damage: Instant::now() - Duration::from_secs(99), last_damaged_log: Instant::now() - Duration::from_secs(99),
 }));
 /// Minimum interval between forced dirty-mask/upload passes ([container+0xF4]=1). The game's
 /// render-side container update (vtable+0x18) is expensive, so the deformed vertex array is
@@ -868,10 +869,13 @@ unsafe fn refresh_damaged(st: &mut DentState, p140: usize, maxv: usize) {
                 }
             }
         }
-        if !desc.is_empty() {
-            crate::log(&format!("deform damaged: skip parts{} (thresholds med {:.1}cm / max {:.1}cm; keep 0.8x)", desc, DAMAGE_MED_M * 100.0, DAMAGE_MAX_M * 100.0));
-        } else {
-            crate::log(&format!("deform damaged: now skip parts {:?}", damaged));
+        if st.last_damaged_log.elapsed() >= Duration::from_secs(1) {
+            st.last_damaged_log = Instant::now();
+            if !desc.is_empty() {
+                crate::log(&format!("deform damaged: skip parts{} (thresholds med {:.1}cm / max {:.1}cm; keep 0.8x)", desc, DAMAGE_MED_M * 100.0, DAMAGE_MAX_M * 100.0));
+            } else {
+                crate::log(&format!("deform damaged: now skip parts {:?}", damaged));
+            }
         }
         st.damaged = damaged;
     }
@@ -1144,9 +1148,8 @@ unsafe fn dent_after_solve(container: usize, ret: usize) {
     // Damaged-part detection: immediately when the container's damage state ([cont+0x70]) flips,
     // otherwise four times per second. Independent of the telemetry flag.
     let f70_now = rb(container + OFF_CONT_F70);
-    let f70_changed = f70_now != st.last_f70;
-    if f70_changed { st.last_f70 = f70_now; }
-    if f70_changed || st.last_damage.elapsed() >= Duration::from_millis(250) {
+    st.last_f70 = f70_now;
+    if st.last_damage.elapsed() >= Duration::from_millis(250) {
         st.last_damage = now;
         refresh_damaged(&mut st, p140, maxv);
     }
@@ -1450,7 +1453,9 @@ unsafe fn telemetry_step(st: &mut DentState, container: usize, nparts: usize, ma
             if n > 0 { bind_mean = sum / n as f32; }
         }
         if rec_ok && (dsh0 > 0.05 || dsh1 > 0.05 || dq0 > 0.05 || bind_max > 0.3) {
-            items.push_str(&format!(" p{}[sh0 {:.2} q0 {:.2} sh1 {:.2} q1 {:.2} bind {:.1}/{:.1}]", p, dsh0, dq0, dsh1, dq1, bind_max, bind_mean));
+            let abs0 = (cur[0] * cur[0] + cur[1] * cur[1] + cur[2] * cur[2]).sqrt() * 1000.0;
+            let abs1 = (cur[8] * cur[8] + cur[9] * cur[9] + cur[10] * cur[10]).sqrt() * 1000.0;
+            items.push_str(&format!(" p{}[sh0 {:.2} q0 {:.2} sh1 {:.2} q1 {:.2} abs {:.1}/{:.1}mm bind {:.1}/{:.1}]", p, dsh0, dq0, dsh1, dq1, abs0, abs1, bind_max, bind_mean));
         }
     }
     st.tel_prev = cur_prev;
@@ -1503,7 +1508,7 @@ pub unsafe fn install(image: usize) -> Result<(), String> {
     let beat_fix = crate::source::config_bool("deform_beat_fix", false);
     let susp_fix = crate::source::config_bool("deform_susp", false);
     let ensure_cont = crate::source::config_bool("deform_ensure_container", true);
-    let canary = crate::source::config_bool("deform_canary", false);
+    let canary = crate::source::config_bool("deform_canary", true);
     let telem = crate::source::config_bool("deform_telemetry", true);
     FG_FIX_ON.store(fg_fix, Ordering::Relaxed);
     BEAT_FIX_ON.store(beat_fix, Ordering::Relaxed);
