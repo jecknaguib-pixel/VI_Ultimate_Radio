@@ -380,6 +380,7 @@ struct DentState {
     canary: Vec<usize>,
     last_tel: Instant,
     damaged: Vec<usize>,
+    bind_ok: bool,
     last_f70: u8,
     last_damage: Instant,
 }
@@ -390,7 +391,7 @@ static DENT: LazyLock<Mutex<DentState>> = LazyLock::new(|| Mutex::new(DentState 
     active: false, moved: 0, dumped: false, f4_orig: 0, f4_forced: false, last_force: None,
     calls: 0, forces: 0, last_log: Instant::now() - Duration::from_secs(99), last_msg: String::new(),
     bind_pos: Vec::new(), beat_prev: 0.0, beat_phase: 0.0, beat_pulse: 0.0, recs_ptr: 0, recs_ok: false,
-    tel_prev: Vec::new(), canary: Vec::new(), last_tel: Instant::now() - Duration::from_secs(99), damaged: Vec::new(), last_f70: 0, last_damage: Instant::now() - Duration::from_secs(99),
+    tel_prev: Vec::new(), canary: Vec::new(), last_tel: Instant::now() - Duration::from_secs(99), damaged: Vec::new(), bind_ok: false, last_f70: 0, last_damage: Instant::now() - Duration::from_secs(99),
 }));
 /// Minimum interval between forced dirty-mask/upload passes ([container+0xF4]=1). The game's
 /// render-side container update (vtable+0x18) is expensive, so the deformed vertex array is
@@ -432,7 +433,7 @@ static CALL_R1: AtomicU64 = AtomicU64::new(0); // 0x52A5FB4 (from 0x52A5E00)
 static CALL_R2: AtomicU64 = AtomicU64::new(0); // 0x5239E77 (from 0x5239BD0)
 static CALL_R3: AtomicU64 = AtomicU64::new(0); // 0x54F46D6 (from 0x54F43F0)
 static CALL_RO: AtomicU64 = AtomicU64::new(0); // any other caller
-static CREATE_TRY: LazyLock<Mutex<(usize, u32)>> = LazyLock::new(|| Mutex::new((0, 0)));
+static CREATE_TRY: LazyLock<Mutex<(usize, u32, Instant)>> = LazyLock::new(|| Mutex::new((0, 0, Instant::now() - Duration::from_secs(99))));
 
 #[inline]
 unsafe fn read_v3(p: usize) -> [f32; 3] {
@@ -812,6 +813,13 @@ fn bind_plausible(bind: &[[f32; 3]], work: &[[f32; 3]], flagged: &[(usize, usize
 /// pose beyond the damage thresholds. Such parts are skipped by the bass deformation. When a part
 /// becomes damaged, its leftover delta is removed once so the game's geometry stays clean.
 unsafe fn refresh_damaged(st: &mut DentState, p140: usize, maxv: usize) {
+    if !st.bind_ok {
+        if !st.damaged.is_empty() {
+            st.damaged.clear();
+            crate::log("deform damaged: detection reset (bind pose unavailable)");
+        }
+        return;
+    }
     let mut damaged: Vec<usize> = Vec::new();
     let mut desc = String::new();
     for &(idx, base, cnt) in &st.flagged {
@@ -853,17 +861,17 @@ unsafe fn refresh_damaged(st: &mut DentState, p140: usize, maxv: usize) {
                             let cur = read_v3(p);
                             if cur[0].is_finite() && cur[1].is_finite() && cur[2].is_finite() {
                                 write_v3(p, [cur[0] - d[0], cur[1] - d[1], cur[2] - d[2]]);
+                                st.last_delta[v] = [0.0; 3];
                             }
-                            st.last_delta[v] = [0.0; 3];
                         }
                     }
                 }
             }
         }
         if !desc.is_empty() {
-            crate::log(&format!("deform damaged: skip parts{} (med>{:.1}cm or max>{:.1}cm from bind)", desc, DAMAGE_MED_M * 100.0, DAMAGE_MAX_M * 100.0));
+            crate::log(&format!("deform damaged: skip parts{} (thresholds med {:.1}cm / max {:.1}cm; keep 0.8x)", desc, DAMAGE_MED_M * 100.0, DAMAGE_MAX_M * 100.0));
         } else {
-            crate::log(&format!("deform damaged: skip parts {:?}", damaged));
+            crate::log(&format!("deform damaged: now skip parts {:?}", damaged));
         }
         st.damaged = damaged;
     }
@@ -939,8 +947,13 @@ unsafe fn build_weights(st: &mut DentState, p140: usize, maxv: usize, flagged: &
         }
     }
     st.bind_pos = weight_pos;
+    st.bind_ok = src == "bind";
     st.damaged.clear();
     refresh_damaged(st, p140, maxv);
+    st.last_damage = Instant::now();
+    if !st.bind_ok {
+        crate::log("deform damaged: detection disabled (bind pose array unavailable, src=work)");
+    }
     st.canary.clear();
     if CANARY_ON.load(Ordering::Relaxed) && !st.bind_pos.is_empty() {
         let mut idx: Vec<usize> = Vec::new();
@@ -1095,6 +1108,9 @@ unsafe fn dent_after_solve(container: usize, ret: usize) {
         st.bind_pos.clear();
         st.canary.clear();
         st.damaged.clear();
+        st.bind_ok = false;
+        st.last_f70 = 0;
+        st.last_damage = Instant::now() - Duration::from_secs(99);
         st.beat_prev = 0.0; st.beat_phase = 0.0; st.beat_pulse = 0.0;
     }
     if !st.layout_ok { return; }
@@ -1235,9 +1251,9 @@ unsafe fn dent_after_solve(container: usize, ret: usize) {
                         let cur = read_v3(p);
                         if cur[0].is_finite() && cur[1].is_finite() && cur[2].is_finite() {
                             write_v3(p, [cur[0] - d[0], cur[1] - d[1], cur[2] - d[2]]);
+                            st.last_delta[v] = [0.0; 3];
+                            touched += 1;
                         }
-                        st.last_delta[v] = [0.0; 3];
-                        touched += 1;
                     }
                 }
                 continue;
@@ -1278,8 +1294,8 @@ unsafe fn dent_after_solve(container: usize, ret: usize) {
                     let cur = read_v3(p);
                     if cur[0].is_finite() && cur[1].is_finite() && cur[2].is_finite() {
                         write_v3(p, [cur[0] - d[0], cur[1] - d[1], cur[2] - d[2]]);
+                        st.last_delta[v] = [0.0; 3];
                     }
-                    st.last_delta[v] = [0.0; 3];
                 }
             }
             continue;
@@ -1746,8 +1762,9 @@ pub fn op_cmd(payload: &str) {
         if container == 0 && ENSURE_CONT_ON.load(Ordering::Relaxed) {
             let attempt = match CREATE_TRY.lock() {
                 Ok(mut g) => {
-                    if g.0 != veh { *g = (veh, 0); }
-                    if g.1 < 5 { g.1 += 1; g.1 } else { 0 }
+                    if g.0 != veh { *g = (veh, 0, Instant::now() - Duration::from_secs(99)); }
+                    if g.1 >= 5 && now.duration_since(g.2) >= Duration::from_secs(8) { g.1 = 0; }
+                    if g.1 < 5 { g.1 += 1; g.2 = now; g.1 } else { 0 }
                 }
                 Err(_) => 0,
             };
