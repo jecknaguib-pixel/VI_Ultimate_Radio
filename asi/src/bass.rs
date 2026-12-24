@@ -23,7 +23,9 @@
 //!     click, beat, bpm and conf for the shake and the body-deformation groups.
 //! - settings live in atomics: `bass_shake`, `bass_motion_blur`, `bass_shake_threshold`,
 //!   `bass_shake_strength`, `bass_shake_buzz` (0..100%) and `bass_boost_db` (0..12 dB), loaded from
-//!   vi_ultimate_radio.toml by `init()` / changed from the F8 menu and hotkeys. Non-finite input samples are
+//!   vi_ultimate_radio.toml by `init()` / changed from the F8 menu and hotkeys. `bass_susp_strength`
+//!   (25..200%, default 100) is validated here for the F8 state; the suspension pump itself lives in
+//!   the Lua script. Non-finite input samples are
 //!   sanitised so a bad block can never poison the filter/limiter state. Nothing here touches the game's
 //!   audio engine or its radio volume setting.
 
@@ -38,6 +40,10 @@ const SR: f32 = 48000.0;
 const BOOST_CUTOFF_HZ: f32 = 90.0;
 const FILTER_Q: f32 = 0.707_106_77;
 pub const BOOST_MAX_DB: f32 = 12.0;
+/// F8 Suspension slider range. The minimum is non-zero: the physical pump also keeps a parked car
+/// awake so the game keeps calling the bass deformation update (0x52A5E00).
+pub const SUSP_MIN_PCT: f32 = 25.0;
+pub const SUSP_MAX_PCT: f32 = 200.0;
 const LIMIT_CEIL: f32 = 0.99;
 const LIMIT_RELEASE: f32 = 0.05;
 
@@ -824,6 +830,14 @@ pub fn apply_config_value(key: &str, value: &str) -> bool {
             let Ok(n) = v.parse::<f32>() else { return false };
             if !n.is_finite() { return false; }
             BOOST_DB.store(n.clamp(0.0, BOOST_MAX_DB).to_bits(), Ordering::SeqCst);
+        }
+        "bass_susp_strength" => {
+            let Ok(n) = v.parse::<f32>() else { return false };
+            if !n.is_finite() { return false; }
+            let clamped = n.round().clamp(SUSP_MIN_PCT, SUSP_MAX_PCT);
+            if (clamped - n).abs() > 0.01 {
+                let _ = crate::source::set_config(key, &format!("{clamped:.0}"));
+            }
         }
         _ => return false,
     }

@@ -633,9 +633,9 @@ local TR: { [string]: { [string]: string } } = {
         bass_str_up = "stronger shake (max 100%).",
         bass_str_down = "weaker; 0% turns it off.",
         bass_susp = "Suspension, %",
-        bass_susp_d = "Beat-synced body pump. Default: 100%.",
+        bass_susp_d = "Beat-synced body pump. Default: 100% (range 25-200%).",
         bass_susp_up = "stronger body bounce.",
-        bass_susp_down = "weaker; 0% turns it off.",
+        bass_susp_down = "weaker; minimum 25% (no separate off).",
         bass_buzz = "Fast buzz, %",
         bass_buzz_d = "Fast panel buzz. Default: 60%.",
         bass_buzz_up = "more frequent and stronger.",
@@ -815,9 +815,9 @@ local TR: { [string]: { [string]: string } } = {
         bass_str_up = "сильнее, до 100%.",
         bass_str_down = "слабее; 0% — выкл.",
         bass_susp = "Подвеска, %",
-        bass_susp_d = "Раскачка кузова в темп (100%).",
+        bass_susp_d = "Раскачка кузова в темп (100%, диапазон 25-200%).",
         bass_susp_up = "сильнее качает кузов.",
-        bass_susp_down = "слабее; 0% — выкл.",
+        bass_susp_down = "слабее; минимум 25% (отдельно не отключается).",
         bass_buzz = "Дребезг, %",
         bass_buzz_d = "Дребезг (60%).",
         bass_buzz_up = "чаще и сильнее.",
@@ -1094,10 +1094,11 @@ local function build_bass_rows(): { any }
         desc = tip_slider(T("bass_str_d"), "85%", T("bass_str_up"), T("bass_str_down")), id = "bass_str" }, on_row(function(v)
         send({ cmd = "set", key = "bass_shake_strength", value = tostring(math.floor(v)) })
     end)))
-    table.insert(rows, UI.slider(T("bass_susp"), { min = 0, max = 100, step = 5, value = state.bass_susp_strength or 100, format = "%d",
+    table.insert(rows, UI.slider(T("bass_susp"), { min = 25, max = 200, step = 5, value = math.clamp(state.bass_susp_strength or 100, 25, 200), format = "%d",
         desc = tip_slider(T("bass_susp_d"), "100%", T("bass_susp_up"), T("bass_susp_down")), id = "bass_susp" }, on_row(function(v)
-        state.bass_susp_strength = math.floor(v)
-        send({ cmd = "set", key = "bass_susp_strength", value = tostring(math.floor(v)) })
+        local vv = math.clamp(math.floor(v), 25, 200)
+        state.bass_susp_strength = vv
+        send({ cmd = "set", key = "bass_susp_strength", value = tostring(vv) })
     end)))
     table.insert(rows, UI.slider(T("bass_buzz"), { min = 0, max = 100, step = 5, value = state.bass_shake_buzz or 60, format = "%d",
         desc = tip_slider(T("bass_buzz_d"), "60%", T("bass_buzz_up"), T("bass_buzz_down")), id = "bass_buzz" }, on_row(function(v)
@@ -1390,7 +1391,7 @@ local function apply_state(payload: any)
     local bz = tonumber(payload.bass_shake_buzz)
     if bz ~= nil then state.bass_shake_buzz = math.floor(bz) end
     local bsp = tonumber(payload.bass_susp_strength)
-    if bsp ~= nil then state.bass_susp_strength = math.floor(bsp) end
+    if bsp ~= nil then state.bass_susp_strength = math.clamp(math.floor(bsp), 25, 200) end
     local bb = tonumber(payload.bass_boost_db)
     if bb ~= nil then state.bass_boost_db = math.floor(bb) end
     if type(payload.in_car) == "boolean" then state.in_car = payload.in_car end
@@ -1494,12 +1495,11 @@ local CAM_PUNCH = 0.08              -- extra camera amplitude weight on a kick/8
 local CAM_MAX = 0.14                -- hard amplitude cap (the body carries the effect)
 local CAM_BUZZ_DEPTH = 0.50         -- fast camera amplitude flutter at Fast buzz 100%
 local CAM_OUTSIDE = 0.35            -- camera share on foot near the car (times 1/(1+d/6) and distance fade)
--- Visual suspension pump: NO physics force is applied to the vehicle. The vertical body heave is
--- rendered by the ASI in its temporary visual vertex copy (the game's work vertices, physics and
--- doors are never touched): one heave per beat when the tempo is known, a low 2.2 Hz carrier
--- otherwise (kept well below the frame Nyquist so frame generation interpolates it cleanly).
-local SUSP_TRAVEL = 0.008           -- vertical body heave amplitude at full bass and 100% suspension, m
-local SUSP_CARRIER_HZ = 2.2         -- fallback carrier when no confident tempo is known
+-- Physical suspension pump, restored from the v1.1.5 release: the same APPLY_FORCE_TO_ENTITY call
+-- (force type 2, vertical-only force at the centre of mass, the same 14 arguments and flags as in
+-- v1.1.5). While bass plays it keeps the car's physics awake, so a parked car should keep receiving
+-- the game's deformation update (0x52A5E00) instead of going to sleep.
+local FORCE_TYPE = 2
 local SUSP_ATTACK = 1.8             -- envelope attack, 1/s
 local SUSP_RELEASE = 1.2            -- envelope release, 1/s
 local PUNCH_TIME = 0.14             -- seconds (kick envelope for glass/panels)
@@ -1517,7 +1517,7 @@ bass_shake = {
     cam_amp = 0, body_amp = 0, susp_amp = 0, fg = false, rattle_total = 0,
     clock = 0, last_event = -10,
     cam_started = false, cam_retry_at = 0,
-    fps_est = 30, f_shiver = 11, f_buzz = 12, f_susp = 2.2, susp_phase = 0, susp_z = 0.0,
+    fps_est = 30, f_shiver = 11, f_buzz = 12, f_susp = 11.5, susp_phase = 0,
     bpm_phase = 0, bpm_pulse = 0, bpm_beat_at = -10, bpm_ok = false,
     bpm_smooth = 0, bpm_hold = 0, prev_beat_target = 0,
     punch_prev = 0, punch_phase = -1, punch_gain = 0, punch_next = 0,
@@ -1913,25 +1913,50 @@ local function update_body_shake(dt: number)
         if bass_shake.fg then bass_shake.rattle_signal = bass_shake.rattle_signal * (bass_shake.rattle_frames / math.max(1, bass_shake.rattle_total)) end
         bass_shake.rattle_frames -= 1
     end
-    -- Suspension pump (visual only): with a confident tempo the body heave is locked to the beat
-    -- (one cycle per beat, cosine peaks on the beat); otherwise a slow 2.2 Hz carrier. The heave
-    -- amplitude follows the bass drive and the F8 "Suspension, %" slider. The value goes to the ASI
-    -- in the deform_op payload, which adds it in its visual vertex copy only — no physics forces,
-    -- no door/pose/skeleton interaction.
-    local susp_mul = math.clamp((state.bass_susp_strength or 100) / 100, 0.0, 1.0)
-    local wave = 0.0
-    if bass_shake.susp_amp > 0.005 and bass_shake.near > 0.001 and susp_mul > 0.0 and not UI.is_open(page) then
-        if bass_shake.bpm_ok then
-            wave = math.cos(TAU * bass_shake.bpm_phase)
-        else
-            wave = math.sin(bass_shake.susp_phase)
-        end
-        wave = wave * bass_shake.body_amp * bass_shake.near * susp_mul
+    -- Suspension pump (physics, the v1.1.5 formula): with a confident tempo the vertical carrier is
+    -- locked to the beat (one heave cycle per beat, cosine peaks on the beat); otherwise it falls
+    -- back to the fps-scaled carrier. The force follows the bass drive (cur * (0.75 + 0.55 * punch)):
+    -- accel = clamp(0.010 * (2*pi*f)^2, 0.35, 8.0), so quiet bass barely moves the car and loud bass
+    -- moves it more. The car moves as an object with real motion vectors (frame generation tracks it),
+    -- the panel deformation rides on top, and the car should stay awake while parked so the game keeps
+    -- calling the deformation update (0x52A5E00).
+    if state.bass_shake == false then return end
+    if bass_shake.susp_amp <= 0.005 or bass_shake.near <= 0.001 then return end
+    -- Only while the player is sitting in the car: do not rock an empty parked car on foot.
+    if not bass_shake.in_car then return end
+    if not natives_ready() then return end
+    -- The F8 page pauses the world behind it: do not feed forces into a frozen physics step.
+    if UI.is_open(page) then return end
+    local veh = bass_shake.veh
+    if veh == nil then return end
+    local handle_valid = vise.native.handle_valid
+    if type(handle_valid) ~= "function" then return end
+    local ok_h, ok = pcall(handle_valid, veh)
+    if not ok_h or not ok then return end
+    local ok_ex, exists = pcall(vise.native.call, "ENTITY::DOES_ENTITY_EXIST", "h->b", veh)
+    if not ok_ex or exists ~= true then return end
+    local f_bounce = bass_shake.f_susp
+    local wave = math.sin(bass_shake.susp_phase)
+    if bass_shake.bpm_ok then
+        f_bounce = (bass_shake.bpm_smooth or 0) / 60.0
+        wave = math.cos(TAU * bass_shake.bpm_phase)
     end
-    local target_z = SUSP_TRAVEL * wave
-    local dz = target_z - (bass_shake.susp_z or 0.0)
-    bass_shake.susp_z = (bass_shake.susp_z or 0.0) + dz * math.min(1, dt * 30.0)
-    if math.abs(bass_shake.susp_z) < 0.00002 and math.abs(target_z) < 0.00002 then bass_shake.susp_z = 0.0 end
+    -- Never zero: the suspension pump is what keeps a parked car awake for the bass deformation.
+    local susp_mul = math.clamp((state.bass_susp_strength or 100) / 100, 0.25, 2.0)
+    local accel = math.clamp(0.010 * (TAU * f_bounce) ^ 2, 0.35, 8.0)
+    local fz = accel * bass_shake.body_amp * bass_shake.near * wave * susp_mul
+    -- Never stronger than the v1.1.5 maximum (8.0): values above 100% boost weak/medium cases, but
+    -- the peak force stays inside the range the released pump used.
+    fz = math.clamp(fz, -8.0, 8.0)
+    if math.abs(fz) > 0.0005 then
+        -- Offset is exactly 0: no pitch/roll torque, the body only moves straight up and down.
+        local ok_call, res = pcall(vise.native.call, "ENTITY::APPLY_FORCE_TO_ENTITY", "h,i32,v3,v3,i32,b,b,b,b,b->",
+            veh, FORCE_TYPE, 0.0, 0.0, fz, 0.0, 0.0, 0.0, 0, true, true, true, false, true)
+        if (not ok_call or res == false) and not bass_shake.body_warned then
+            bass_shake.body_warned = true
+            if type(vise.log) == "function" then vise.log("vi_ultimate_radio: APPLY_FORCE_TO_ENTITY failed") end
+        end
+    end
 end
 
 local function update_bass_shake(dt: number)
@@ -1997,12 +2022,13 @@ local function update_bass_shake(dt: number)
     if bass_shake.fg then
         bass_shake.f_shiver = math.clamp(bass_shake.fps_est * 0.075, 1.8, 6.0)
         bass_shake.f_buzz = math.clamp(bass_shake.fps_est * 0.05, 1.2, 4.0)
+        bass_shake.f_susp = math.clamp(bass_shake.fps_est * 0.09, 2.0, 6.0)
     else
         bass_shake.f_shiver = math.clamp(bass_shake.fps_est * 0.42, 11.0, 24.0)
         bass_shake.f_buzz = math.clamp(bass_shake.fps_est * 0.47, 12.0, 27.0)
+        bass_shake.f_susp = math.clamp(bass_shake.fps_est * 0.40, 10.5, 24.0)
     end
-    bass_shake.f_susp = SUSP_CARRIER_HZ
-    local dtc = math.min(dt, 0.05)
+    local dtc = math.min(dt, 0.05) -- clamp a lag spike so the carrier phase does not jump
     bass_shake.susp_phase = (bass_shake.susp_phase + TAU * bass_shake.f_susp * dtc) % TAU
     local susp_rate = if bass_shake.cur > bass_shake.susp_amp then SUSP_ATTACK else SUSP_RELEASE
     bass_shake.susp_amp += (bass_shake.cur - bass_shake.susp_amp) * math.min(1, dt * susp_rate)
@@ -2289,7 +2315,7 @@ local function update_deform(dt: number)
             send({ cmd = "deform_op", on = true, env = string.format("%.3f", env), sub = string.format("%.3f", sub),
                 kick = string.format("%.3f", kick), click = string.format("%.3f", click), beat = string.format("%.3f", beat),
                 punch = string.format("%.3f", punch), str = string.format("%.3f", strength),
-                susp = string.format("%.4f", bass_shake.susp_z or 0.0), spd = string.format("%.2f", spd) })
+                spd = string.format("%.2f", spd) })
         end
     elseif deform_ctl.active and hair_ctl.clock - deform_ctl.quiet_since >= 5.0 then
         -- Short bass gaps are handled by the hook's own 0.15 s timeout (it decays and restores

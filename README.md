@@ -25,7 +25,7 @@ Discord: **eazelin** — questions, bug reports and suggestions.
 - **One station on the radio wheel** for the selected player (desktop apps, browsers, local players); switching sources, next / previous track, autostart and a station volume for car and on foot.
 - **Bass effects for VI Ultimate Radio** in the player's car (or on foot near it): body panels flex with the bass, the car and camera shake, fast buzz rattles the panels, and a low-shelf bass boost adds weight. Native stations, NPC cars and world radios are never touched.
 - **Body deformation**: roof, bonnet, boot, doors, wings and bumpers flex in four response groups, return to shape when the bass stops, and an autofix remembers collision damage with its depth capped at 12 cm (small dents up to 3.5 cm stay; bass can never deepen a damaged panel or tear a part off).
-- **Frame generation friendly**: with DLSS-G, FSR FG or XeSS FG loaded, the shake and panel flex switch to a slower low-frequency profile tied to the base frame rate (safe for 2x-6x), and the car body bounces in the track's BPM; **F8 -> Bass -> Suspension, %** sets the body bounce strength (100% default, 0% off).
+- **Frame generation friendly**: with DLSS-G, FSR FG or XeSS FG loaded, the shake and panel flex switch to a slower low-frequency profile tied to the base frame rate (safe for 2x-6x), and the car body bounces in the track's BPM; **F8 -> Bass -> Suspension, %** sets the body bounce strength (25-200%, default 100%; the minimum is 25% and it cannot be set to 0 — it also keeps the car awake so the bass deformation works while parked).
 - **F8 menu** (English / Русский): Menu, Settings, Bass, Controls, Help, Sources. The menu blocks game input while open; the radio wheel shows a volume bar and a short controls window for new players.
 - **Works with VISE**: one ASI + one Lua script, no game files modified.
 
@@ -36,7 +36,7 @@ Discord: **eazelin** — questions, bug reports and suggestions.
 | Bass shake | On | Shake car body and camera from the station's bass | On: body and camera shake; Off: no shake |
 | Threshold, % | 20% | Bass drive where the effects start | Higher: only loud bass reacts (100% = off); Lower: even quiet bass reacts (0% = gate open) |
 | Strength, % | 85% | Shake strength at full bass | Higher: stronger (max 100%); Lower: weaker, 0% off |
-| Suspension, % | 100% | Beat-synced body bounce on the bass (vertical car pump) | Higher: stronger bounce (max 100%); Lower: calmer, 0% turns it off |
+| Suspension, % | 100% | Beat-synced body bounce on the bass (vertical car pump); it also keeps a parked car awake for the bass deformation | Higher: stronger bounce (up to 200%; peak force capped at the 1.1.5 level); Lower: calmer (minimum 25%; no separate off — only the global Bass shake switch disables it) |
 | Fast buzz, % | 60% | Fast body/panel buzz, camera flutter and bumper rattle | Higher: more frequent and stronger; Lower: smoother, 0% off |
 | Motion blur | On | Game motion blur while the camera shakes | On: camera motion smears; Off: no motion blur |
 | Bass boost, dB | 0 dB | Low-shelf boost with a limiter | Higher: more low end, up to +12 dB; Lower: less, 0 dB off |
@@ -125,7 +125,7 @@ bass_motion_blur = true         # keep full gameplay motion blur allowed while t
 bass_shake_threshold = 20       # 0-100: bass drive below this does not react (100 = off)
 bass_shake_strength = 85        # 0-100: shake strength
 bass_shake_buzz = 60            # 0-100: fast frame-rate-adaptive body/panel buzz (0 = off)
-bass_susp_strength = 100        # 0-100: beat-synced body suspension bounce (0 = off)
+bass_susp_strength = 100        # 25-200: beat-synced body suspension bounce (100 = default, 25 = minimum; lower values are treated as 25, cannot be turned off separately)
 bass_boost_db = 0.0             # low-shelf bass boost 0..12 dB with limiter
 lang = "en"                     # F8 menu language: en | ru
 album_art = false               # track cover instead of the station icon on the wheel
